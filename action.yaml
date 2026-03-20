@@ -92,12 +92,29 @@ runs:
         fi
 
         echo "" >> $GITHUB_STEP_SUMMARY
-        echo "<details><summary>Full scan output</summary>" >> $GITHUB_STEP_SUMMARY
+        echo "<details><summary>Vulnerability scan output</summary>" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
         echo '```console' >> $GITHUB_STEP_SUMMARY
         cat scan-results/security-scan-output.txt >> $GITHUB_STEP_SUMMARY
         echo '```' >> $GITHUB_STEP_SUMMARY
         echo "</details>" >> $GITHUB_STEP_SUMMARY
+
+        if [ "${{ inputs.license-scanning }}" = "true" ] && [ -f scan-results/license-scan-output.txt ]; then
+          echo "" >> $GITHUB_STEP_SUMMARY
+          if [ ${LICENSE_EXIT_CODE:-0} -ne 0 ]; then
+            echo "**License violations detected!**" >> $GITHUB_STEP_SUMMARY
+            echo "::warning title=License Violations Found::Restricted or unknown licenses detected. Check the Summary tab for details."
+          else
+            echo "**No restricted or unknown licenses found**" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "<details><summary>License scan output</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```console' >> $GITHUB_STEP_SUMMARY
+          cat scan-results/license-scan-output.txt >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "</details>" >> $GITHUB_STEP_SUMMARY
+        fi
 
         # Save exit code for final step so SARIF upload and attestation always run
         echo $SCAN_EXIT_CODE > scan-results/scan-exit-code
