@@ -1,0 +1,129 @@
+name: 'VBuild Scan Action'
+description: 'Security, compliance, and license scanning with optional TEE-attested provenance'
+
+inputs:
+  severity:
+    description: 'Comma-separated severities to scan for'
+    required: false
+    default: 'HIGH,CRITICAL'
+  sarif:
+    description: 'Generate a SARIF report'
+    required: false
+    default: 'false'
+  attest:
+    description: 'Attest scan results with vbuild (requires TEE runner)'
+    required: false
+    default: 'false'
+  signer:
+    description: 'DID signer for vbuild attestation'
+    required: false
+    default: 'vcomp-notary'
+  artifact-name:
+    description: 'Name for the provenance artifact'
+    required: false
+    default: 'code-scan-provenance'
+  license-scanning:
+    description: 'Enable license scanning (reports restricted/unknown licenses at the configured severity)'
+    required: false
+    default: 'false'
+  license-severity:
+    description: 'Comma-separated severities for license scanning (UNKNOWN maps to unidentifiable licenses)'
+    required: false
+    default: 'HIGH,CRITICAL,UNKNOWN'
+  install-trivy:
+    description: 'Install Trivy if not already in PATH'
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Trivy
+      if: ${{ inputs.install-trivy == 'true' }}
+      shell: bash
+      run: |
+        if ! command -v trivy &> /dev/null; then
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+        fi
+
+    - name: Create output directory
+      shell: bash
+      run: mkdir -p scan-results
+
+    - name: Run scan
+      shell: bash
+      run: |
+        set +e
+
+        # SARIF report (if requested)
+        if [ "${{ inputs.sarif }}" = "true" ]; then
+          trivy fs --format sarif --output scan-results/trivy-results.sarif .
+        fi
+
+        # Vulnerability scan
+        trivy fs --scanners vuln --severity ${{ inputs.severity }} --exit-code 1 . 2>&1 | tee scan-results/security-scan-output.txt
+        SCAN_EXIT_CODE=${PIPESTATUS[0]}
+
+        # License scan (if enabled, runs separately with its own severity config)
+        if [ "${{ inputs.license-scanning }}" = "true" ]; then
+          trivy fs --scanners license --severity ${{ inputs.license-severity }} --exit-code 1 . 2>&1 | tee scan-results/license-scan-output.txt
+          LICENSE_EXIT_CODE=${PIPESTATUS[0]}
+          [ $LICENSE_EXIT_CODE -ne 0 ] && SCAN_EXIT_CODE=$LICENSE_EXIT_CODE
+        fi
+
+        set -e
+
+        # Step summary
+        echo "## Code Scan Results" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Severity filter**: \`${{ inputs.severity }}\`" >> $GITHUB_STEP_SUMMARY
+
+        if [ "${{ inputs.sarif }}" = "true" ]; then
+          echo "**SARIF report**: available in workflow artifacts" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        if [ $SCAN_EXIT_CODE -ne 0 ]; then
+          echo "**Vulnerabilities detected!**" >> $GITHUB_STEP_SUMMARY
+          echo "::warning title=Security Vulnerabilities Found::${{ inputs.severity }} vulnerabilities detected. Check the Summary tab for details."
+        else
+          echo "**No ${{ inputs.severity }} vulnerabilities found**" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "<details><summary>Full scan output</summary>" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo '```console' >> $GITHUB_STEP_SUMMARY
+        cat scan-results/security-scan-output.txt >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        echo "</details>" >> $GITHUB_STEP_SUMMARY
+
+        # Save exit code for final step so SARIF upload and attestation always run
+        echo $SCAN_EXIT_CODE > scan-results/scan-exit-code
+
+    - name: Upload SARIF artifact
+      if: ${{ inputs.sarif == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: trivy-sarif-results
+        path: scan-results/trivy-results.sarif
+        retention-days: 30
+
+    - name: VBuild Provenance Attestation
+      if: ${{ inputs.attest == 'true' }}
+      uses: eqtylab/vbuild-action@v0.12.0
+      with:
+        output: 'scan-results/'
+        embedded-output-blobs: |
+          trivy-results.sarif
+          security-scan-output.txt
+          license-scan-output.txt
+        signer: ${{ inputs.signer }}
+        artifact-name: ${{ inputs.artifact-name }}
+        slsa-provenance: true
+        sigstore: true
+
+    - name: Check scan exit code
+      shell: bash
+      run: exit $(cat scan-results/scan-exit-code)
