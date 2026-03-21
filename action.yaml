@@ -30,6 +30,10 @@ inputs:
     description: 'Comma-separated severities for license scanning (UNKNOWN maps to unidentifiable licenses)'
     required: false
     default: 'HIGH,CRITICAL,UNKNOWN'
+  cargo-vendor:
+    description: 'Vendor Rust dependency sources before scanning so trivy can detect licenses from source files (requires cargo in PATH)'
+    required: false
+    default: 'false'
   install-trivy:
     description: 'Install Trivy if not already in PATH'
     required: false
@@ -49,6 +53,18 @@ runs:
     - name: Create output directory
       shell: bash
       run: mkdir -p scan-results
+
+    - name: Vendor Rust dependency sources
+      if: ${{ inputs.cargo-vendor == 'true' }}
+      shell: bash
+      run: |
+        if ! command -v cargo &> /dev/null; then
+          echo "::warning title=cargo not found::cargo-vendor is enabled but cargo is not in PATH — skipping Rust source vendoring"
+        else
+          echo "Vendoring Rust dependency sources for license scanning..."
+          cargo vendor vendor/ > /dev/null 2>&1
+          echo "CARGO_VENDOR_CREATED=true" >> $GITHUB_ENV
+        fi
 
     - name: Run scan
       shell: bash
@@ -118,6 +134,11 @@ runs:
 
         # Save exit code for final step so SARIF upload and attestation always run
         echo $SCAN_EXIT_CODE > scan-results/scan-exit-code
+
+    - name: Clean up vendored sources
+      if: ${{ env.CARGO_VENDOR_CREATED == 'true' }}
+      shell: bash
+      run: rm -rf vendor/
 
     - name: Upload SARIF artifact
       if: ${{ inputs.sarif == 'true' }}
