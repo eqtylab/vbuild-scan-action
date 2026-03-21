@@ -22,6 +22,7 @@ A reusable GitHub Action for security, compliance, and license scanning with opt
 | `artifact-name` | Name for the provenance artifact | `code-scan-provenance` |
 | `license-scanning` | Enable license scanning (restricted/unknown licenses only) | `false` |
 | `license-severity` | Severities for license scanning (`UNKNOWN` = unidentifiable) | `HIGH,CRITICAL,UNKNOWN` |
+| `ignored-licenses` | Comma-separated licenses to ignore (e.g. `LGPL-2.1,MIT`) | `''` |
 | `cargo-vendor` | Vendor Rust dependency sources before scanning so trivy detects licenses from source files via `--license-full` (requires `cargo` in PATH) | `false` |
 | `install-trivy` | Install Trivy if not already in PATH | `true` |
 

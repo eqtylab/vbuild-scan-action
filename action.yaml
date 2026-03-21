@@ -30,6 +30,10 @@ inputs:
     description: 'Comma-separated severities for license scanning (UNKNOWN maps to unidentifiable licenses)'
     required: false
     default: 'HIGH,CRITICAL,UNKNOWN'
+  ignored-licenses:
+    description: 'Comma-separated licenses to ignore (e.g. LGPL-2.1,MIT)'
+    required: false
+    default: ''
   cargo-vendor:
     description: 'Vendor Rust dependency sources before scanning so trivy can detect licenses from source files (requires cargo in PATH)'
     required: false
@@ -81,8 +85,11 @@ runs:
         SCAN_EXIT_CODE=${PIPESTATUS[0]}
 
         # License scan (if enabled, runs separately with its own severity config)
+        # --license-full enables reading actual LICENSE file content (needed for vendored Rust sources)
         if [ "${{ inputs.license-scanning }}" = "true" ]; then
-          trivy fs --scanners license --severity ${{ inputs.license-severity }} --exit-code 1 . 2>&1 | tee scan-results/license-scan-output.txt
+          IGNORED_FLAGS=""
+          [ -n "${{ inputs.ignored-licenses }}" ] && IGNORED_FLAGS="--ignored-licenses ${{ inputs.ignored-licenses }}"
+          trivy fs --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 . 2>&1 | tee scan-results/license-scan-output.txt
           LICENSE_EXIT_CODE=${PIPESTATUS[0]}
           [ $LICENSE_EXIT_CODE -ne 0 ] && SCAN_EXIT_CODE=$LICENSE_EXIT_CODE
         fi
