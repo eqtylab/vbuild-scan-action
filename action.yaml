@@ -58,18 +58,6 @@ runs:
       shell: bash
       run: mkdir -p scan-results
 
-    - name: Vendor Rust dependency sources
-      if: ${{ inputs.cargo-vendor == 'true' }}
-      shell: bash
-      run: |
-        if ! command -v cargo &> /dev/null; then
-          echo "::warning title=cargo not found::cargo-vendor is enabled but cargo is not in PATH — skipping Rust source vendoring"
-        else
-          echo "Vendoring Rust dependency sources for license scanning..."
-          cargo vendor vendor/ > /dev/null 2>&1
-          echo "CARGO_VENDOR_CREATED=true" >> $GITHUB_ENV
-        fi
-
     - name: Run scan
       shell: bash
       run: |
@@ -80,9 +68,18 @@ runs:
           trivy fs --format sarif --output scan-results/trivy-results.sarif .
         fi
 
-        # Vulnerability scan
+        # Vulnerability scan (runs before vendor so only repo sources are scanned, not dependency sources)
         trivy fs --scanners vuln --severity ${{ inputs.severity }} --exit-code 1 . 2>&1 | tee scan-results/security-scan-output.txt
         SCAN_EXIT_CODE=${PIPESTATUS[0]}
+
+        # Vendor Rust sources for license scanning (after vuln scan to avoid scanning dep sources for vulns)
+        if [ "${{ inputs.cargo-vendor }}" = "true" ]; then
+          if ! command -v cargo &> /dev/null; then
+            echo "::warning title=cargo not found::cargo-vendor is enabled but cargo is not in PATH — skipping Rust source vendoring"
+          else
+            cargo vendor vendor/ > /dev/null 2>&1
+          fi
+        fi
 
         # License scan (if enabled, runs separately with its own severity config)
         # --license-full enables reading actual LICENSE file content (needed for vendored Rust sources)
@@ -93,6 +90,9 @@ runs:
           LICENSE_EXIT_CODE=${PIPESTATUS[0]}
           [ $LICENSE_EXIT_CODE -ne 0 ] && SCAN_EXIT_CODE=$LICENSE_EXIT_CODE
         fi
+
+        # Clean up vendored sources
+        [ -d vendor/ ] && rm -rf vendor/
 
         set -e
 
@@ -139,13 +139,8 @@ runs:
           echo "</details>" >> $GITHUB_STEP_SUMMARY
         fi
 
-        # Save exit code for final step so SARIF upload and attestation always run
-        echo $SCAN_EXIT_CODE > scan-results/scan-exit-code
-
-    - name: Clean up vendored sources
-      if: ${{ env.CARGO_VENDOR_CREATED == 'true' }}
-      shell: bash
-      run: rm -rf vendor/
+        # Pass exit code to final step via env so SARIF upload and attestation always run
+        echo "TRIVY_SCAN_EXIT_CODE=$SCAN_EXIT_CODE" >> $GITHUB_ENV
 
     - name: Upload SARIF artifact
       if: ${{ inputs.sarif == 'true' }}
@@ -171,4 +166,4 @@ runs:
 
     - name: Check scan exit code
       shell: bash
-      run: exit $(cat scan-results/scan-exit-code)
+      run: exit $TRIVY_SCAN_EXIT_CODE
