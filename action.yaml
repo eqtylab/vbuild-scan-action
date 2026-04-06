@@ -38,10 +38,18 @@ inputs:
     description: 'Vendor Rust dependency sources before scanning so trivy can detect licenses from source files (requires cargo in PATH)'
     required: false
     default: 'false'
+  upload-artifact:
+    description: 'Upload SARIF as a GitHub Actions artifact (disable if you are uploading scan results yourself, e.g. as a release asset)'
+    required: false
+    default: 'true'
   install-trivy:
     description: 'Install Trivy if not already in PATH'
     required: false
     default: 'true'
+  image:
+    description: 'Docker image reference to scan (e.g. ghcr.io/org/service:tag). When set, scans the image instead of the filesystem.'
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -63,17 +71,26 @@ runs:
       run: |
         set +e
 
+        # Determine scan target and command
+        if [ -n "${{ inputs.image }}" ]; then
+          SCAN_TARGET="${{ inputs.image }}"
+          SCAN_CMD="trivy image"
+        else
+          SCAN_TARGET="."
+          SCAN_CMD="trivy fs"
+        fi
+
         # SARIF report (if requested)
         if [ "${{ inputs.sarif }}" = "true" ]; then
-          trivy fs --format sarif --output scan-results/trivy-results.sarif .
+          $SCAN_CMD --format sarif --output scan-results/trivy-results.sarif $SCAN_TARGET
         fi
 
         # Vulnerability scan (runs before vendor so only repo sources are scanned, not dependency sources)
-        trivy fs --scanners vuln --severity ${{ inputs.severity }} --exit-code 1 . 2>&1 | tee scan-results/security-scan-output.txt
+        $SCAN_CMD --scanners vuln --severity ${{ inputs.severity }} --exit-code 1 $SCAN_TARGET 2>&1 | tee scan-results/security-scan-output.txt
         SCAN_EXIT_CODE=${PIPESTATUS[0]}
 
-        # Vendor Rust sources for license scanning (after vuln scan to avoid scanning dep sources for vulns)
-        if [ "${{ inputs.cargo-vendor }}" = "true" ]; then
+        # Vendor Rust sources for license scanning (filesystem only — not applicable for image scans)
+        if [ "${{ inputs.cargo-vendor }}" = "true" ] && [ -z "${{ inputs.image }}" ]; then
           if ! command -v cargo &> /dev/null; then
             echo "::warning title=cargo not found::cargo-vendor is enabled but cargo is not in PATH — skipping Rust source vendoring"
           else
@@ -86,7 +103,7 @@ runs:
         if [ "${{ inputs.license-scanning }}" = "true" ]; then
           IGNORED_FLAGS=""
           [ -n "${{ inputs.ignored-licenses }}" ] && IGNORED_FLAGS="--ignored-licenses ${{ inputs.ignored-licenses }}"
-          trivy fs --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 . 2>&1 | tee scan-results/license-scan-output.txt
+          $SCAN_CMD --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 $SCAN_TARGET 2>&1 | tee scan-results/license-scan-output.txt
           LICENSE_EXIT_CODE=${PIPESTATUS[0]}
           [ $LICENSE_EXIT_CODE -ne 0 ] && SCAN_EXIT_CODE=$LICENSE_EXIT_CODE
         fi
@@ -99,6 +116,9 @@ runs:
         # Step summary
         echo "## Code Scan Results" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
+        if [ -n "${{ inputs.image }}" ]; then
+          echo "**Scan target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
+        fi
         echo "**Severity filter**: \`${{ inputs.severity }}\`" >> $GITHUB_STEP_SUMMARY
 
         if [ "${{ inputs.sarif }}" = "true" ]; then
@@ -142,14 +162,6 @@ runs:
         # Pass exit code to final step via env so SARIF upload and attestation always run
         echo "TRIVY_SCAN_EXIT_CODE=$SCAN_EXIT_CODE" >> $GITHUB_ENV
 
-    - name: Upload SARIF artifact
-      if: ${{ inputs.sarif == 'true' }}
-      uses: actions/upload-artifact@v4
-      with:
-        name: trivy-sarif-results
-        path: scan-results/trivy-results.sarif
-        retention-days: 30
-
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
       uses: eqtylab/vbuild-action@v0.12.0
@@ -163,6 +175,14 @@ runs:
         artifact-name: ${{ inputs.artifact-name }}
         slsa-provenance: true
         sigstore: true
+
+    - name: Upload scan results artifact
+      if: ${{ inputs.upload-artifact == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: scan-results/
+        retention-days: 30
 
     - name: Check scan exit code
       shell: bash
