@@ -83,9 +83,9 @@ runs:
       shell: bash
       run: |
         if ! command -v trivy &> /dev/null; then
-          wget -q https://github.com/aquasecurity/trivy/releases/download/v${{ inputs.trivy-version }}/trivy_${{ inputs.trivy-version }}_Linux-64bit.deb
-          sudo dpkg -i trivy_${{ inputs.trivy-version }}_Linux-64bit.deb
-          rm trivy_${{ inputs.trivy-version }}_Linux-64bit.deb
+          wget -q "https://github.com/aquasecurity/trivy/releases/download/v${{ inputs.trivy-version }}/trivy_${{ inputs.trivy-version }}_Linux-64bit.deb"
+          sudo dpkg -i "trivy_${{ inputs.trivy-version }}_Linux-64bit.deb"
+          rm "trivy_${{ inputs.trivy-version }}_Linux-64bit.deb"
         fi
 
     - name: Create output directory
@@ -204,6 +204,8 @@ runs:
         vkey: ${{ inputs.veracode-api-key }}
         file: scan-results/veracode-upload.zip
         fail_build: 'false'
+        json_output: 'true'
+        filtered_json_output_file: 'scan-results/veracode-pipeline-results.json'
       continue-on-error: true
 
     - name: Veracode Pipeline Scan - Convert to SARIF
@@ -211,8 +213,9 @@ runs:
       uses: eqtylab/veracode-pipeline-scan-results-to-sarif@master
       with:
         scan-type: pipeline
-        results-json: filtered_results.json
+        results-json: scan-results/veracode-pipeline-results.json
         output-results-sarif: scan-results/veracode-results.sarif
+        noupload: 'true'
       continue-on-error: true
 
     - name: Veracode Container Scan (image)
@@ -254,18 +257,18 @@ runs:
           echo "**Scan type**: Pipeline scan (SAST)" >> $GITHUB_STEP_SUMMARY
 
           # Parse pipeline scan results if available
-          if [ -f filtered_results.json ]; then
-            TOTAL=$(jq '.findings | length' filtered_results.json 2>/dev/null || echo "?")
-            VERY_HIGH=$(jq '[.findings[] | select(.severity >= 5)] | length' filtered_results.json 2>/dev/null || echo "?")
-            HIGH=$(jq '[.findings[] | select(.severity >= 4 and .severity < 5)] | length' filtered_results.json 2>/dev/null || echo "?")
-            MEDIUM=$(jq '[.findings[] | select(.severity >= 3 and .severity < 4)] | length' filtered_results.json 2>/dev/null || echo "?")
+          if [ -f scan-results/veracode-pipeline-results.json ]; then
+            TOTAL=$(jq '.findings | length' scan-results/veracode-pipeline-results.json 2>/dev/null || echo "?")
+            VERY_HIGH=$(jq '[.findings[] | select(.severity >= 5)] | length' scan-results/veracode-pipeline-results.json 2>/dev/null || echo "?")
+            HIGH=$(jq '[.findings[] | select(.severity >= 4 and .severity < 5)] | length' scan-results/veracode-pipeline-results.json 2>/dev/null || echo "?")
+            MEDIUM=$(jq '[.findings[] | select(.severity >= 3 and .severity < 4)] | length' scan-results/veracode-pipeline-results.json 2>/dev/null || echo "?")
 
             echo "**Total findings**: ${TOTAL}" >> $GITHUB_STEP_SUMMARY
             echo "- Very High: ${VERY_HIGH}" >> $GITHUB_STEP_SUMMARY
             echo "- High: ${HIGH}" >> $GITHUB_STEP_SUMMARY
             echo "- Medium: ${MEDIUM}" >> $GITHUB_STEP_SUMMARY
 
-            cp filtered_results.json scan-results/veracode-pipeline-results.json 2>/dev/null || true
+            # results already written directly to scan-results/veracode-pipeline-results.json
 
             if [ -f scan-results/veracode-results.sarif ]; then
               echo "" >> $GITHUB_STEP_SUMMARY
@@ -276,7 +279,7 @@ runs:
             echo "<details><summary>Veracode findings</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
             echo '```json' >> $GITHUB_STEP_SUMMARY
-            jq '.findings[] | {title: .title, severity: .severity, cwe_id: .cwe_id, file: .files.source_file.file}' filtered_results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || echo "Could not parse findings" >> $GITHUB_STEP_SUMMARY
+            jq '.findings[] | {title: .title, severity: .severity, cwe_id: .cwe_id, file: .files.source_file.file}' scan-results/veracode-pipeline-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || echo "Could not parse findings" >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           else
