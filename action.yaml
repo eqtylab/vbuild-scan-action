@@ -46,6 +46,10 @@ inputs:
     description: 'Install Trivy if not already in PATH'
     required: false
     default: 'true'
+  trivy-version:
+    description: 'Trivy version to install (e.g. 0.62.1)'
+    required: false
+    default: '0.62.1'
   image:
     description: 'Docker image reference to scan (e.g. ghcr.io/org/service:tag). When set, scans the image instead of the filesystem.'
     required: false
@@ -59,7 +63,9 @@ runs:
       shell: bash
       run: |
         if ! command -v trivy &> /dev/null; then
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          wget -q https://github.com/aquasecurity/trivy/releases/download/v${{ inputs.trivy-version }}/trivy_${{ inputs.trivy-version }}_Linux-64bit.deb
+          sudo dpkg -i trivy_${{ inputs.trivy-version }}_Linux-64bit.deb
+          rm trivy_${{ inputs.trivy-version }}_Linux-64bit.deb
         fi
 
     - name: Create output directory
