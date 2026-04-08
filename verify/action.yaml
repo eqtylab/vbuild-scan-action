@@ -1,0 +1,113 @@
+name: 'VBuild Verify Attestations'
+description: 'Verify cosign signature and scan attestations on a container image'
+
+inputs:
+  image:
+    description: 'Docker image reference to verify (e.g. ghcr.io/org/service:tag)'
+    required: true
+  certificate-identity:
+    description: 'Regexp to match the certificate identity (GitHub workflow URL)'
+    required: false
+    default: ''
+  certificate-oidc-issuer:
+    description: 'Expected OIDC issuer for the certificate'
+    required: false
+    default: 'https://token.actions.githubusercontent.com'
+  cosign-version:
+    description: 'Cosign version to install'
+    required: false
+    default: '2.4.3'
+  verify-signature:
+    description: 'Verify cosign image signature'
+    required: false
+    default: 'true'
+  verify-trivy:
+    description: 'Verify Trivy vulnerability scan attestation'
+    required: false
+    default: 'true'
+  verify-veracode:
+    description: 'Verify Veracode scan attestation'
+    required: false
+    default: 'true'
+  verify-rl:
+    description: 'Verify ReversingLabs Spectra scan attestation'
+    required: false
+    default: 'true'
+  verify-vbuild:
+    description: 'Verify vbuild TEE provenance attestation'
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install cosign
+      uses: eqtylab/cosign-installer@main
+      with:
+        cosign-release: v${{ inputs.cosign-version }}
+
+    - name: Derive certificate identity
+      id: identity
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.certificate-identity }}" ]; then
+          echo "regexp=${{ inputs.certificate-identity }}" >> $GITHUB_OUTPUT
+        else
+          REPO="${{ github.repository }}"
+          echo "regexp=https://github.com/${REPO}/.*" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Verify image signature
+      if: ${{ inputs.verify-signature == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying cosign signature on ${{ inputs.image }}..."
+        cosign verify \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify Trivy scan attestation
+      if: ${{ inputs.verify-trivy == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying Trivy vulnerability scan attestation..."
+        cosign verify-attestation \
+          --type vuln \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify Veracode scan attestation
+      if: ${{ inputs.verify-veracode == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying Veracode scan attestation..."
+        cosign verify-attestation \
+          --type https://veracode.com/scan/v1 \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify ReversingLabs scan attestation
+      if: ${{ inputs.verify-rl == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying ReversingLabs Spectra scan attestation..."
+        cosign verify-attestation \
+          --type https://reversinglabs.com/spectra/v1 \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify vbuild provenance attestation
+      if: ${{ inputs.verify-vbuild == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying vbuild TEE provenance attestation..."
+        cosign verify-attestation \
+          --type https://eqtylab.io/vbuild/manifest/v1 \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
