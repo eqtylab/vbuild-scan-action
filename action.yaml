@@ -198,7 +198,7 @@ runs:
 
     - name: Veracode Pipeline Scan (source) - Run
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
-      uses: eqtylab/Veracode-pipeline-scan-action@v1.0.18
+      uses: eqtylab/Veracode-pipeline-scan-action@main
       with:
         vid: ${{ inputs.veracode-api-id }}
         vkey: ${{ inputs.veracode-api-key }}
@@ -208,7 +208,7 @@ runs:
 
     - name: Veracode Pipeline Scan - Convert to SARIF
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
-      uses: eqtylab/veracode-pipeline-scan-results-to-sarif@v2.0.4
+      uses: eqtylab/veracode-pipeline-scan-results-to-sarif@main
       with:
         scan-type: pipeline
         results-json: filtered_results.json
@@ -217,7 +217,7 @@ runs:
 
     - name: Veracode Container Scan (image)
       if: ${{ inputs.veracode == 'true' && inputs.image != '' }}
-      uses: eqtylab/container_iac_secrets_scanning@v1.0.1
+      uses: eqtylab/container_iac_secrets_scanning@main
       with:
         vid: ${{ inputs.veracode-api-id }}
         vkey: ${{ inputs.veracode-api-key }}
@@ -313,7 +313,7 @@ runs:
 
     - name: Install cosign
       if: ${{ inputs.cosign-attest == 'true' && inputs.image != '' }}
-      uses: eqtylab/cosign-installer@v3
+      uses: eqtylab/cosign-installer@main
       with:
         cosign-release: v${{ inputs.cosign-version }}
 
