@@ -66,6 +66,22 @@ inputs:
     description: 'Veracode API Key'
     required: false
     default: ''
+  rl-scanner:
+    description: 'Enable ReversingLabs Spectra scanning (scans binaries/archives for malware and supply chain threats)'
+    required: false
+    default: 'false'
+  rl-encoded-license:
+    description: 'Base64-encoded ReversingLabs rl-secure license'
+    required: false
+    default: ''
+  rl-site-key:
+    description: 'ReversingLabs site key'
+    required: false
+    default: ''
+  rl-package-url:
+    description: 'ReversingLabs package URL (e.g. project/package@version)'
+    required: false
+    default: 'ci/scan@latest'
   cosign-attest:
     description: 'Sign and attest all scan results to the image with cosign (requires image to be pushed to registry first)'
     required: false
@@ -302,6 +318,77 @@ runs:
       shell: bash
       run: rm -f scan-results/veracode-upload.zip
 
+    - name: ReversingLabs - Prepare artifact
+      if: ${{ inputs.rl-scanner == 'true' }}
+      shell: bash
+      run: |
+        mkdir -p rl-scan-input
+        if [ -n "${{ inputs.image }}" ]; then
+          echo "Saving container image for ReversingLabs scan..."
+          docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
+        else
+          echo "Packaging source for ReversingLabs scan..."
+          if [ -f scan-results/veracode-upload.zip ]; then
+            cp scan-results/veracode-upload.zip rl-scan-input/source.zip
+          else
+            zip -r rl-scan-input/source.zip . \
+              -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
+          fi
+        fi
+
+    - name: ReversingLabs Spectra Scan
+      if: ${{ inputs.rl-scanner == 'true' }}
+      uses: eqtylab/gh-action-rl-scanner-only@main
+      env:
+        RLSECURE_ENCODED_LICENSE: ${{ inputs.rl-encoded-license }}
+        RLSECURE_SITE_KEY: ${{ inputs.rl-site-key }}
+      with:
+        artifact-to-scan: rl-scan-input/
+        report-path: scan-results/rl-report
+        rl-package-url: ${{ inputs.rl-package-url }}
+        rl-verbose: 'true'
+      continue-on-error: true
+
+    - name: ReversingLabs - Collect results
+      if: ${{ inputs.rl-scanner == 'true' }}
+      shell: bash
+      run: |
+        if [ -d scan-results/rl-report ]; then
+          # Copy the report summary to scan-results for artifact upload
+          find scan-results/rl-report -name "*.json" -exec cp {} scan-results/rl-results.json \; 2>/dev/null
+        fi
+        rm -rf rl-scan-input
+
+    - name: ReversingLabs scan summary
+      if: ${{ inputs.rl-scanner == 'true' }}
+      shell: bash
+      run: |
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### ReversingLabs Spectra Scan" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        if [ -n "${{ inputs.image }}" ]; then
+          echo "**Scan type**: Container image" >> $GITHUB_STEP_SUMMARY
+          echo "**Target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
+        else
+          echo "**Scan type**: Source archive" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        if [ -f scan-results/rl-results.json ]; then
+          STATUS=$(jq -r '.report?.status // .status // "unknown"' scan-results/rl-results.json 2>/dev/null || echo "unknown")
+          echo "**Status**: ${STATUS}" >> $GITHUB_STEP_SUMMARY
+
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "<details><summary>ReversingLabs report</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```json' >> $GITHUB_STEP_SUMMARY
+          jq '.' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || cat scan-results/rl-results.json >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "</details>" >> $GITHUB_STEP_SUMMARY
+        else
+          echo "**Results**: No report file found" >> $GITHUB_STEP_SUMMARY
+        fi
+
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
       uses: eqtylab/vbuild-action@v0.12.0
@@ -311,6 +398,10 @@ runs:
           trivy-results.sarif
           security-scan-output.txt
           license-scan-output.txt
+          veracode-pipeline-results.json
+          veracode-results.sarif
+          veracode-container-results.json
+          rl-results.json
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
         slsa-provenance: true
@@ -365,6 +456,18 @@ runs:
           cosign attest \
             --predicate "$VERACODE_FILE" \
             --type https://veracode.com/scan/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest ReversingLabs scan results
+      if: ${{ inputs.cosign-attest == 'true' && inputs.image != '' }}
+      shell: bash
+      run: |
+        if [ -f scan-results/rl-results.json ]; then
+          cosign attest \
+            --predicate scan-results/rl-results.json \
+            --type https://reversinglabs.com/spectra/v1 \
             --yes \
             ${{ inputs.image }}
         fi
