@@ -198,7 +198,7 @@ runs:
 
     - name: Veracode Pipeline Scan (source) - Run
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
-      uses: eqtylab/Veracode-pipeline-scan-action@main
+      uses: eqtylab/Veracode-pipeline-scan-action@master
       with:
         vid: ${{ inputs.veracode-api-id }}
         vkey: ${{ inputs.veracode-api-key }}
@@ -208,7 +208,7 @@ runs:
 
     - name: Veracode Pipeline Scan - Convert to SARIF
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
-      uses: eqtylab/veracode-pipeline-scan-results-to-sarif@main
+      uses: eqtylab/veracode-pipeline-scan-results-to-sarif@master
       with:
         scan-type: pipeline
         results-json: filtered_results.json
