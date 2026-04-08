@@ -204,9 +204,19 @@ runs:
         vkey: ${{ inputs.veracode-api-key }}
         file: scan-results/veracode-upload.zip
         fail_build: 'false'
-        json_output: 'true'
-        filtered_json_output_file: 'scan-results/veracode-pipeline-results.json'
       continue-on-error: true
+
+    - name: Collect Veracode pipeline scan results
+      if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
+      shell: bash
+      run: |
+        # Custom output paths are non-functional (veracode/Veracode-pipeline-scan-action#25)
+        # Use results.json (full results) as the primary source; fall back to filtered_results.json
+        if [ -f results.json ]; then
+          cp results.json scan-results/veracode-pipeline-results.json
+        elif [ -f filtered_results.json ]; then
+          cp filtered_results.json scan-results/veracode-pipeline-results.json
+        fi
 
     - name: Veracode Pipeline Scan - Convert to SARIF
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
