@@ -66,6 +66,14 @@ inputs:
     description: 'Veracode API Key'
     required: false
     default: ''
+  cosign-attest:
+    description: 'Sign and attest all scan results to the image with cosign (requires image to be pushed to registry first)'
+    required: false
+    default: 'false'
+  cosign-version:
+    description: 'Cosign version to install'
+    required: false
+    default: '2.4.3'
 
 runs:
   using: composite
@@ -302,6 +310,55 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: scan-results/
         retention-days: 30
+
+    - name: Install cosign
+      if: ${{ inputs.cosign-attest == 'true' && inputs.image != '' }}
+      uses: sigstore/cosign-installer@v3
+      with:
+        cosign-release: v${{ inputs.cosign-version }}
+
+    - name: Cosign sign image
+      if: ${{ inputs.cosign-attest == 'true' && inputs.image != '' }}
+      shell: bash
+      run: |
+        cosign sign \
+          --yes \
+          ${{ inputs.image }}
+
+    - name: Cosign attest Trivy scan results
+      if: ${{ inputs.cosign-attest == 'true' && inputs.image != '' }}
+      shell: bash
+      run: |
+        if [ -f scan-results/trivy-results.sarif ]; then
+          cosign attest \
+            --predicate scan-results/trivy-results.sarif \
+            --type vuln \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest Veracode scan results
+      if: ${{ inputs.cosign-attest == 'true' && inputs.image != '' }}
+      shell: bash
+      run: |
+        VERACODE_FILE=""
+        if [ -f scan-results/veracode-container-results.json ]; then
+          VERACODE_FILE="scan-results/veracode-container-results.json"
+        elif [ -f scan-results/veracode-pipeline-results.json ]; then
+          VERACODE_FILE="scan-results/veracode-pipeline-results.json"
+        fi
+
+        if [ -n "$VERACODE_FILE" ]; then
+          cosign attest \
+            --predicate "$VERACODE_FILE" \
+            --type https://veracode.com/scan/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    # NOTE: vbuild manifest cannot be cosign-attested here because it's created
+    # in vbuild-action's post step (after all regular steps). To attest it to the
+    # image, use a separate job that downloads the manifest artifact and runs cosign.
 
     - name: Check scan exit code
       shell: bash
