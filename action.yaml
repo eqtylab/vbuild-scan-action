@@ -54,6 +54,18 @@ inputs:
     description: 'Docker image reference to scan (e.g. ghcr.io/org/service:tag). When set, scans the image instead of the filesystem.'
     required: false
     default: ''
+  veracode:
+    description: 'Enable Veracode scanning (pipeline scan for source, container scan for images)'
+    required: false
+    default: 'false'
+  veracode-api-id:
+    description: 'Veracode API ID'
+    required: false
+    default: ''
+  veracode-api-key:
+    description: 'Veracode API Key'
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -167,6 +179,107 @@ runs:
 
         # Pass exit code to final step via env so SARIF upload and attestation always run
         echo "TRIVY_SCAN_EXIT_CODE=$SCAN_EXIT_CODE" >> $GITHUB_ENV
+
+    - name: Veracode Pipeline Scan (source)
+      if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
+      shell: bash
+      run: |
+        echo "Packaging source for Veracode pipeline scan..."
+        zip -r scan-results/veracode-upload.zip . \
+          -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
+
+    - name: Veracode Pipeline Scan (source) - Run
+      if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
+      uses: veracode/Veracode-pipeline-scan-action@v1.0.18
+      with:
+        vid: ${{ inputs.veracode-api-id }}
+        vkey: ${{ inputs.veracode-api-key }}
+        file: scan-results/veracode-upload.zip
+        fail_build: 'false'
+      continue-on-error: true
+
+    - name: Veracode Pipeline Scan - Convert to SARIF
+      if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
+      uses: veracode/veracode-pipeline-scan-results-to-sarif@v2.0.4
+      with:
+        scan-type: pipeline
+        results-json: filtered_results.json
+        output-results-sarif: scan-results/veracode-results.sarif
+      continue-on-error: true
+
+    - name: Veracode Container Scan (image)
+      if: ${{ inputs.veracode == 'true' && inputs.image != '' }}
+      uses: veracode/container_iac_secrets_scanning@v1.0.1
+      with:
+        vid: ${{ inputs.veracode-api-id }}
+        vkey: ${{ inputs.veracode-api-key }}
+        command: scan
+        type: image
+        source: ${{ inputs.image }}
+        format: json
+        fail_build: 'false'
+      continue-on-error: true
+
+    - name: Veracode scan summary
+      if: ${{ inputs.veracode == 'true' }}
+      shell: bash
+      run: |
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### Veracode Scan" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        if [ -n "${{ inputs.image }}" ]; then
+          echo "**Scan type**: Container scan" >> $GITHUB_STEP_SUMMARY
+          echo "**Target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
+
+          # Parse container scan results if available
+          if [ -f results.json ]; then
+            VULN_COUNT=$(jq '[.vulnerabilities // [] | length] | add // 0' results.json 2>/dev/null || echo "?")
+            SECRET_COUNT=$(jq '[.secrets // [] | length] | add // 0' results.json 2>/dev/null || echo "?")
+            echo "**Vulnerabilities**: ${VULN_COUNT}" >> $GITHUB_STEP_SUMMARY
+            echo "**Secrets detected**: ${SECRET_COUNT}" >> $GITHUB_STEP_SUMMARY
+            cp results.json scan-results/veracode-container-results.json 2>/dev/null || true
+          else
+            echo "**Results**: No output file found" >> $GITHUB_STEP_SUMMARY
+          fi
+        else
+          echo "**Scan type**: Pipeline scan (SAST)" >> $GITHUB_STEP_SUMMARY
+
+          # Parse pipeline scan results if available
+          if [ -f filtered_results.json ]; then
+            TOTAL=$(jq '.findings | length' filtered_results.json 2>/dev/null || echo "?")
+            VERY_HIGH=$(jq '[.findings[] | select(.severity >= 5)] | length' filtered_results.json 2>/dev/null || echo "?")
+            HIGH=$(jq '[.findings[] | select(.severity >= 4 and .severity < 5)] | length' filtered_results.json 2>/dev/null || echo "?")
+            MEDIUM=$(jq '[.findings[] | select(.severity >= 3 and .severity < 4)] | length' filtered_results.json 2>/dev/null || echo "?")
+
+            echo "**Total findings**: ${TOTAL}" >> $GITHUB_STEP_SUMMARY
+            echo "- Very High: ${VERY_HIGH}" >> $GITHUB_STEP_SUMMARY
+            echo "- High: ${HIGH}" >> $GITHUB_STEP_SUMMARY
+            echo "- Medium: ${MEDIUM}" >> $GITHUB_STEP_SUMMARY
+
+            cp filtered_results.json scan-results/veracode-pipeline-results.json 2>/dev/null || true
+
+            if [ -f scan-results/veracode-results.sarif ]; then
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "**SARIF report**: available in workflow artifacts" >> $GITHUB_STEP_SUMMARY
+            fi
+
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Veracode findings</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo '```json' >> $GITHUB_STEP_SUMMARY
+            jq '.findings[] | {title: .title, severity: .severity, cwe_id: .cwe_id, file: .files.source_file.file}' filtered_results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || echo "Could not parse findings" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "**Results**: No findings file found" >> $GITHUB_STEP_SUMMARY
+          fi
+        fi
+
+    - name: Clean up Veracode upload artifact
+      if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
+      shell: bash
+      run: rm -f scan-results/veracode-upload.zip
 
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
