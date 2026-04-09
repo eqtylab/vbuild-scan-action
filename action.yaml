@@ -400,11 +400,7 @@ runs:
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       run: |
-        if [ -d scan-results/rl-report ]; then
-          # Copy the report summary to scan-results for artifact upload
-          find scan-results/rl-report -name "*.json" -exec cp {} scan-results/rl-results.json \; 2>/dev/null
-        fi
-        rm -rf rl-scan-input
+        rm -rf rl-scan-input rl-store rl-secure-install
 
     - name: ReversingLabs scan summary
       if: ${{ inputs.rl-scanner == 'true' }}
