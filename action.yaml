@@ -394,6 +394,9 @@ runs:
         if [ -f scan-results/rl-report/report.rl.json ]; then
           cp scan-results/rl-report/report.rl.json scan-results/rl-results.json
         fi
+        if [ -f scan-results/rl-report/report.sarif.json ]; then
+          cp scan-results/rl-report/report.sarif.json scan-results/rl-results.sarif
+        fi
       continue-on-error: true
 
     - name: ReversingLabs - Collect results
@@ -569,6 +572,7 @@ runs:
           veracode-results.sarif
           veracode-container-results.json
           rl-results.json
+          rl-results.sarif
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
         slsa-provenance: true
@@ -635,6 +639,13 @@ runs:
           cosign attest \
             --predicate scan-results/rl-results.json \
             --type https://reversinglabs.com/spectra/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+        if [ -f scan-results/rl-results.sarif ]; then
+          cosign attest \
+            --predicate scan-results/rl-results.sarif \
+            --type https://reversinglabs.com/spectra/sarif/v1 \
             --yes \
             ${{ inputs.image }}
         fi
