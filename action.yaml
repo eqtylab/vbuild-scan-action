@@ -320,6 +320,16 @@ runs:
         rm -f veracode-upload.zip results.json filtered_results.json
         rm -rf pipeline-scan.jar pipeline-scan-LATEST.zip pipeline-scan-LATEST
 
+    - name: ReversingLabs - Install rl-secure
+      if: ${{ inputs.rl-scanner == 'true' }}
+      shell: bash
+      run: |
+        pip install rl-deploy
+        rl-deploy install rl-secure-install \
+          --encoded-key="${{ inputs.rl-encoded-license }}" \
+          --site-key="${{ inputs.rl-site-key }}"
+        echo "$PWD/rl-secure-install/bin" >> $GITHUB_PATH
+
     - name: ReversingLabs - Prepare artifact
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
@@ -327,7 +337,14 @@ runs:
         mkdir -p rl-scan-input
         if [ -n "${{ inputs.image }}" ]; then
           echo "Saving container image for ReversingLabs scan..."
-          docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
+          if command -v docker &> /dev/null && docker info &> /dev/null; then
+            docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
+          elif command -v buildah &> /dev/null; then
+            buildah push "${{ inputs.image }}" oci-archive:rl-scan-input/image.tar
+          else
+            echo "::error::Neither docker nor buildah available to export image"
+            exit 1
+          fi
           echo "RL_SCAN_FILE=rl-scan-input/image.tar" >> $GITHUB_ENV
         else
           echo "Packaging source for ReversingLabs scan..."
@@ -340,17 +357,30 @@ runs:
           echo "RL_SCAN_FILE=rl-scan-input/source.zip" >> $GITHUB_ENV
         fi
 
-    - name: ReversingLabs Spectra Scan
+    - name: ReversingLabs - Initialize store and scan
       if: ${{ inputs.rl-scanner == 'true' }}
-      uses: eqtylab/gh-action-rl-scanner-only@main
-      env:
-        RLSECURE_ENCODED_LICENSE: ${{ inputs.rl-encoded-license }}
-        RLSECURE_SITE_KEY: ${{ inputs.rl-site-key }}
-      with:
-        artifact-to-scan: ${{ env.RL_SCAN_FILE }}
-        report-path: scan-results/rl-report
-        rl-package-url: ${{ inputs.rl-package-url }}
-        rl-verbose: 'true'
+      shell: bash
+      run: |
+        rl-secure init rl-store
+        rl-secure scan "$RL_SCAN_FILE" \
+          --purl="${{ inputs.rl-package-url }}" \
+          --rl-store=rl-store \
+          --replace
+      continue-on-error: true
+
+    - name: ReversingLabs - Generate reports
+      if: ${{ inputs.rl-scanner == 'true' }}
+      shell: bash
+      run: |
+        mkdir -p scan-results/rl-report
+        rl-secure report rl-json,rl-html,sarif \
+          --purl="${{ inputs.rl-package-url }}" \
+          --rl-store=rl-store \
+          --output-path=scan-results/rl-report
+        # Copy main JSON report to scan-results for attestation
+        if [ -f scan-results/rl-report/report.rl.json ]; then
+          cp scan-results/rl-report/report.rl.json scan-results/rl-results.json
+        fi
       continue-on-error: true
 
     - name: ReversingLabs - Collect results
