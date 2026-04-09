@@ -402,15 +402,46 @@ runs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Vulnerabilities**: ${VULN_TOTAL} total (critical: ${VULN_CRIT}, high: ${VULN_HIGH}, medium: ${VULN_MED})" >> $GITHUB_STEP_SUMMARY
 
-          # List CVEs if any
+          # List CVEs with affected components
           CVE_COUNT=$(jq '[.report.metadata.vulnerabilities // {} | keys[]] | length' scan-results/rl-results.json 2>/dev/null || echo "0")
           if [ "$CVE_COUNT" != "0" ] && [ "$CVE_COUNT" != "" ]; then
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "<details><summary>CVE details (${CVE_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Vulnerabilities (${CVE_COUNT} CVEs)</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "| CVE | CVSS | Summary |" >> $GITHUB_STEP_SUMMARY
+            echo "| CVE | CVSS | Affected Component | Summary |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '
+              .report.metadata.vulnerabilities as $vulns |
+              .report.metadata.dependencies as $deps |
+              [$vulns | to_entries[]] | .[] |
+              . as $v |
+              ([$deps | to_entries[] | select(.value.vulnerabilities?.active[]? == $v.key or .value.vulnerabilities?.triaged[]? == $v.key) | "\(.value.product // .value.purl)@\(.value.version)"] | join(", ")) as $affected |
+              "| \($v.key) | \($v.value.cvss.baseScore) | \($affected) | \($v.value.summary[:80]) |"
+            ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          # Licenses
+          LICENSE_COUNT=$(jq '[.report.metadata.licenses // {} | keys[]] | length' scan-results/rl-results.json 2>/dev/null || echo "0")
+          if [ "$LICENSE_COUNT" != "0" ] && [ "$LICENSE_COUNT" != "" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Licenses (${LICENSE_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| License | Family | Violations |" >> $GITHUB_STEP_SUMMARY
             echo "|---|---|---|" >> $GITHUB_STEP_SUMMARY
-            jq -r '.report.metadata.vulnerabilities | to_entries[] | "| \(.key) | \(.value.cvss.baseScore) | \(.value.summary[:100]) |"' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+            jq -r '.report.metadata.licenses | to_entries[] | "| \(.key) | \(.value.family) | \(.value.violations | length) |"' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          # Violations / policy issues
+          VIOLATION_COUNT=$(jq '[.report.metadata.violations // {} | to_entries[] | select(.value.status != "pass")] | length' scan-results/rl-results.json 2>/dev/null || echo "0")
+          if [ "$VIOLATION_COUNT" != "0" ] && [ "$VIOLATION_COUNT" != "" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Policy violations (${VIOLATION_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Rule | Category | Severity | Description |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '.report.metadata.violations | to_entries[] | select(.value.status != "pass") | "| \(.value.rule_id) | \(.value.category) | \(.value.severity) | \(.value.description[:80]) |"' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
 
@@ -418,14 +449,60 @@ runs:
           SECRET_COUNT=$(jq '[.report.metadata.secrets // {} | keys[]] | length' scan-results/rl-results.json 2>/dev/null || echo "0")
           if [ "$SECRET_COUNT" != "0" ] && [ "$SECRET_COUNT" != "" ]; then
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "**Secrets detected**: ${SECRET_COUNT}" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Secrets detected (${SECRET_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Service | File |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '
+              .report.metadata.secrets as $secrets |
+              .report.metadata.components as $components |
+              [$secrets | to_entries[] | {
+                service: .value.service,
+                refs: [.value.evidence[].references.component[]?]
+              }] | .[] |
+              . as $s |
+              $s.refs[] as $ref |
+              "| \($s.service) | \($components[$ref].path // $components[$ref].name // $ref) |"
+            ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
+
+          # Malware, Tampering, Hardening details (show when assessment has findings)
+          for category in malware tampering hardening; do
+            CAT_COUNT=$(jq -r ".report.metadata.assessments.${category}.count // 0" scan-results/rl-results.json 2>/dev/null)
+            CAT_STATUS=$(jq -r ".report.metadata.assessments.${category}.status // \"pass\"" scan-results/rl-results.json 2>/dev/null)
+            if [ "$CAT_COUNT" != "0" ] || [ "$CAT_STATUS" != "pass" ]; then
+              CAT_LABEL=$(jq -r ".report.metadata.assessments.${category}.label // \"\"" scan-results/rl-results.json 2>/dev/null)
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "<details><summary>${category^} (${CAT_STATUS}: ${CAT_LABEL})</summary>" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              # Show related violations
+              echo "| Rule | Severity | Description | Files |" >> $GITHUB_STEP_SUMMARY
+              echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+              jq -r --arg cat "$category" '
+                .report.metadata.violations as $v |
+                .report.metadata.components as $c |
+                [$v | to_entries[] | select(.value.category == $cat)] | .[] |
+                ([.value.references.component[]? as $ref | $c[$ref].path // $c[$ref].name // $ref] | join(", ")) as $files |
+                "| \(.value.rule_id) | \(.value.severity) | \(.value.description[:80]) | \($files) |"
+              ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+              echo "</details>" >> $GITHUB_STEP_SUMMARY
+            fi
+          done
 
           # Statistics
           COMPONENTS=$(jq -r '.report.info.statistics.components // 0' scan-results/rl-results.json 2>/dev/null)
           DEPS=$(jq -r '.report.info.statistics.dependencies // 0' scan-results/rl-results.json 2>/dev/null)
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Components**: ${COMPONENTS} | **Dependencies**: ${DEPS}" >> $GITHUB_STEP_SUMMARY
+
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "<details><summary>Full JSON report</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```json' >> $GITHUB_STEP_SUMMARY
+          jq '.' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || cat scan-results/rl-results.json >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "</details>" >> $GITHUB_STEP_SUMMARY
         else
           echo "**Results**: No report file found" >> $GITHUB_STEP_SUMMARY
         fi
