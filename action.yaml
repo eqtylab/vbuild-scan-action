@@ -504,8 +504,8 @@ runs:
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "<details><summary>Secrets detected (${SECRET_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "| Service | File | Rule | Exposed |" >> $GITHUB_STEP_SUMMARY
-            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            echo "| Service | File | Offset | Rule | Exposed |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
             jq -r '
               .report.metadata.secrets as $secrets |
               .report.metadata.components as $components |
@@ -515,7 +515,7 @@ runs:
                 evidence: .value.evidence[]
               }] | .[] |
               ($components[.evidence.references.component[]?].path // $components[.evidence.references.component[]?].name // "unknown") as $file |
-              "| \(.service) | \($file) | \(.evidence.rule_id) | \(.exposed) |"
+              "| \(.service) | \($file) | byte \(.evidence.file_offset) | \(.evidence.rule_id) | \(.exposed) |"
             ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
