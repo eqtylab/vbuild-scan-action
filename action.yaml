@@ -450,15 +450,19 @@ runs:
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "<details><summary>Vulnerabilities (${CVE_COUNT} CVEs)</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "| CVE | CVSS | Affected Component | Summary |" >> $GITHUB_STEP_SUMMARY
-            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            echo "| CVE | CVSS | Status | Fixable | Affected Component | Summary |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
             jq -r '
               .report.metadata.vulnerabilities as $vulns |
               .report.metadata.dependencies as $deps |
               [$vulns | to_entries[]] | .[] |
               . as $v |
-              ([$deps | to_entries[] | select(.value.vulnerabilities?.active[]? == $v.key or .value.vulnerabilities?.triaged[]? == $v.key) | "\(.value.product // .value.purl)@\(.value.version)"] | join(", ")) as $affected |
-              "| \($v.key) | \($v.value.cvss.baseScore) | \($affected) | \($v.value.summary[:80]) |"
+              ([$deps | to_entries[] | select(.value.vulnerabilities?.active[]? == $v.key) | "\(.value.product // .value.purl)@\(.value.version)"] | if length > 0 then "active: " + join(", ") else null end) as $active |
+              ([$deps | to_entries[] | select(.value.vulnerabilities?.triaged[]? == $v.key) | "\(.value.product // .value.purl)@\(.value.version)"] | if length > 0 then "triaged: " + join(", ") else null end) as $triaged |
+              ([$active, $triaged] | map(select(. != null)) | join("; ")) as $affected |
+              (if (.value.exploit | any(. == "FIXABLE")) then "yes" else "no" end) as $fixable |
+              (if ($active != null) then "active" elif ($triaged != null) then "triaged" else "unknown" end) as $status |
+              "| \($v.key) | \($v.value.cvss.baseScore) | \($status) | \($fixable) | \($affected) | \($v.value.summary[:80]) |"
             ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
@@ -481,9 +485,15 @@ runs:
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "<details><summary>Policy violations (${VIOLATION_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "| Rule | Category | Severity | Description |" >> $GITHUB_STEP_SUMMARY
-            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
-            jq -r '.report.metadata.violations | to_entries[] | select(.value.status != "pass") | "| \(.value.rule_id) | \(.value.category) | \(.value.severity) | \(.value.description[:80]) |"' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+            echo "| Rule | Category | Severity | Status | Files | Description |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '
+              .report.metadata.violations as $v |
+              .report.metadata.components as $c |
+              [$v | to_entries[] | select(.value.status != "pass")] | .[] |
+              ([.value.references.component[]? as $ref | $c[$ref].path // $c[$ref].name // $ref] | join(", ")) as $files |
+              "| \(.value.rule_id) | \(.value.category) | \(.value.severity) | \(.value.status) | \($files) | \(.value.description[:80]) |"
+            ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
 
@@ -493,18 +503,18 @@ runs:
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "<details><summary>Secrets detected (${SECRET_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "| Service | File |" >> $GITHUB_STEP_SUMMARY
-            echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+            echo "| Service | File | Rule | Exposed |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
             jq -r '
               .report.metadata.secrets as $secrets |
               .report.metadata.components as $components |
               [$secrets | to_entries[] | {
                 service: .value.service,
-                refs: [.value.evidence[].references.component[]?]
+                exposed: .value.exposed,
+                evidence: .value.evidence[]
               }] | .[] |
-              . as $s |
-              $s.refs[] as $ref |
-              "| \($s.service) | \($components[$ref].path // $components[$ref].name // $ref) |"
+              ($components[.evidence.references.component[]?].path // $components[.evidence.references.component[]?].name // "unknown") as $file |
+              "| \(.service) | \($file) | \(.evidence.rule_id) | \(.exposed) |"
             ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
