@@ -335,7 +335,7 @@ runs:
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       run: |
-        command -v python3 &> /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-venv > /dev/null; }
+        sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-venv python3.12-venv > /dev/null 2>&1 || true
         python3 -m venv /tmp/rl-venv
         /tmp/rl-venv/bin/pip install rl-deploy
         /tmp/rl-venv/bin/rl-deploy install "${{ github.workspace }}/rl-secure-install" \
