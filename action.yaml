@@ -209,7 +209,7 @@ runs:
       shell: bash
       run: |
         echo "Packaging source for Veracode pipeline scan..."
-        zip -r scan-results/veracode-upload.zip . \
+        zip -r veracode-upload.zip . \
           -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
 
     - name: Veracode Pipeline Scan (source) - Run
@@ -218,7 +218,7 @@ runs:
       with:
         vid: ${{ inputs.veracode-api-id }}
         vkey: ${{ inputs.veracode-api-key }}
-        file: scan-results/veracode-upload.zip
+        file: veracode-upload.zip
         fail_build: 'false'
       continue-on-error: true
 
@@ -316,7 +316,9 @@ runs:
     - name: Clean up Veracode upload artifact
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
       shell: bash
-      run: rm -f scan-results/veracode-upload.zip
+      run: |
+        rm -f veracode-upload.zip results.json filtered_results.json
+        rm -rf pipeline-scan.jar pipeline-scan-LATEST.zip pipeline-scan-LATEST
 
     - name: ReversingLabs - Prepare artifact
       if: ${{ inputs.rl-scanner == 'true' }}
@@ -329,8 +331,8 @@ runs:
           echo "RL_SCAN_FILE=rl-scan-input/image.tar" >> $GITHUB_ENV
         else
           echo "Packaging source for ReversingLabs scan..."
-          if [ -f scan-results/veracode-upload.zip ]; then
-            cp scan-results/veracode-upload.zip rl-scan-input/source.zip
+          if [ -f veracode-upload.zip ]; then
+            cp veracode-upload.zip rl-scan-input/source.zip
           else
             zip -r rl-scan-input/source.zip . \
               -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
@@ -377,16 +379,53 @@ runs:
         fi
 
         if [ -f scan-results/rl-results.json ]; then
-          STATUS=$(jq -r '.report?.status // .status // "unknown"' scan-results/rl-results.json 2>/dev/null || echo "unknown")
-          echo "**Status**: ${STATUS}" >> $GITHUB_STEP_SUMMARY
+          STATUS=$(jq -r '.report.info.file.quality.status // "unknown"' scan-results/rl-results.json 2>/dev/null || echo "unknown")
+          SEVERITY=$(jq -r '.report.info.file.quality.severity // "unknown"' scan-results/rl-results.json 2>/dev/null || echo "unknown")
+          echo "**Status**: ${STATUS} (severity: ${SEVERITY})" >> $GITHUB_STEP_SUMMARY
 
+          # Assessments
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "<details><summary>ReversingLabs report</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "| Assessment | Status | Details |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|" >> $GITHUB_STEP_SUMMARY
+          for key in malware tampering secrets vulnerabilities licenses hardening; do
+            ASTATUS=$(jq -r ".report.metadata.assessments.${key}.status // \"n/a\"" scan-results/rl-results.json 2>/dev/null)
+            LABEL=$(jq -r ".report.metadata.assessments.${key}.label // \"\"" scan-results/rl-results.json 2>/dev/null)
+            COUNT=$(jq -r ".report.metadata.assessments.${key}.count // 0" scan-results/rl-results.json 2>/dev/null)
+            echo "| ${key} | ${ASTATUS} | ${LABEL} (${COUNT}) |" >> $GITHUB_STEP_SUMMARY
+          done
+
+          # Vulnerabilities
+          VULN_TOTAL=$(jq -r '.report.info.statistics.vulnerabilities.total // 0' scan-results/rl-results.json 2>/dev/null)
+          VULN_CRIT=$(jq -r '.report.info.statistics.vulnerabilities.critical // 0' scan-results/rl-results.json 2>/dev/null)
+          VULN_HIGH=$(jq -r '.report.info.statistics.vulnerabilities.high // 0' scan-results/rl-results.json 2>/dev/null)
+          VULN_MED=$(jq -r '.report.info.statistics.vulnerabilities.medium // 0' scan-results/rl-results.json 2>/dev/null)
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```json' >> $GITHUB_STEP_SUMMARY
-          jq '.' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || cat scan-results/rl-results.json >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "</details>" >> $GITHUB_STEP_SUMMARY
+          echo "**Vulnerabilities**: ${VULN_TOTAL} total (critical: ${VULN_CRIT}, high: ${VULN_HIGH}, medium: ${VULN_MED})" >> $GITHUB_STEP_SUMMARY
+
+          # List CVEs if any
+          CVE_COUNT=$(jq '[.report.metadata.vulnerabilities // {} | keys[]] | length' scan-results/rl-results.json 2>/dev/null || echo "0")
+          if [ "$CVE_COUNT" != "0" ] && [ "$CVE_COUNT" != "" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>CVE details (${CVE_COUNT})</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| CVE | CVSS | Summary |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '.report.metadata.vulnerabilities | to_entries[] | "| \(.key) | \(.value.cvss.baseScore) | \(.value.summary[:100]) |"' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          # Secrets
+          SECRET_COUNT=$(jq '[.report.metadata.secrets // {} | keys[]] | length' scan-results/rl-results.json 2>/dev/null || echo "0")
+          if [ "$SECRET_COUNT" != "0" ] && [ "$SECRET_COUNT" != "" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Secrets detected**: ${SECRET_COUNT}" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          # Statistics
+          COMPONENTS=$(jq -r '.report.info.statistics.components // 0' scan-results/rl-results.json 2>/dev/null)
+          DEPS=$(jq -r '.report.info.statistics.dependencies // 0' scan-results/rl-results.json 2>/dev/null)
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Components**: ${COMPONENTS} | **Dependencies**: ${DEPS}" >> $GITHUB_STEP_SUMMARY
         else
           echo "**Results**: No report file found" >> $GITHUB_STEP_SUMMARY
         fi
