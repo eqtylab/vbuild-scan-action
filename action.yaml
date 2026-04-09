@@ -94,6 +94,17 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Install scan dependencies
+      shell: bash
+      run: |
+        DEPS=""
+        command -v wget &> /dev/null || DEPS="$DEPS wget"
+        command -v zip &> /dev/null || DEPS="$DEPS zip"
+        command -v java &> /dev/null || DEPS="$DEPS default-jre"
+        if [ -n "$DEPS" ]; then
+          sudo apt-get update -qq && sudo apt-get install -y -qq $DEPS > /dev/null
+        fi
+
     - name: Install Trivy
       if: ${{ inputs.install-trivy == 'true' }}
       shell: bash
@@ -324,6 +335,7 @@ runs:
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       run: |
+        command -v python3 &> /dev/null || sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-pip > /dev/null
         pip install rl-deploy
         rl-deploy install "${{ github.workspace }}/rl-secure-install" \
           --encoded-key="${{ inputs.rl-encoded-license }}" \
