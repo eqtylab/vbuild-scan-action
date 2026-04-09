@@ -326,6 +326,7 @@ runs:
         if [ -n "${{ inputs.image }}" ]; then
           echo "Saving container image for ReversingLabs scan..."
           docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
+          echo "RL_SCAN_FILE=rl-scan-input/image.tar" >> $GITHUB_ENV
         else
           echo "Packaging source for ReversingLabs scan..."
           if [ -f scan-results/veracode-upload.zip ]; then
@@ -334,6 +335,7 @@ runs:
             zip -r rl-scan-input/source.zip . \
               -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
           fi
+          echo "RL_SCAN_FILE=rl-scan-input/source.zip" >> $GITHUB_ENV
         fi
 
     - name: ReversingLabs Spectra Scan
@@ -343,7 +345,7 @@ runs:
         RLSECURE_ENCODED_LICENSE: ${{ inputs.rl-encoded-license }}
         RLSECURE_SITE_KEY: ${{ inputs.rl-site-key }}
       with:
-        artifact-to-scan: rl-scan-input/
+        artifact-to-scan: ${{ env.RL_SCAN_FILE }}
         report-path: scan-results/rl-report
         rl-package-url: ${{ inputs.rl-package-url }}
         rl-verbose: 'true'
