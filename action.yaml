@@ -325,10 +325,10 @@ runs:
       shell: bash
       run: |
         pip install rl-deploy
-        rl-deploy install rl-secure-install \
+        rl-deploy install "${{ github.workspace }}/rl-secure-install" \
           --encoded-key="${{ inputs.rl-encoded-license }}" \
           --site-key="${{ inputs.rl-site-key }}"
-        echo "$PWD/rl-secure-install/bin" >> $GITHUB_PATH
+        echo "RL_SECURE=${{ github.workspace }}/rl-secure-install/bin/rl-secure" >> $GITHUB_ENV
 
     - name: ReversingLabs - Prepare artifact
       if: ${{ inputs.rl-scanner == 'true' }}
@@ -352,7 +352,8 @@ runs:
             cp veracode-upload.zip rl-scan-input/source.zip
           else
             zip -r rl-scan-input/source.zip . \
-              -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
+              -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" \
+              -x "rl-secure-install/*" -x "rl-store/*" -x "rl-scan-input/*" -x "scan-results/*"
           fi
           echo "RL_SCAN_FILE=rl-scan-input/source.zip" >> $GITHUB_ENV
         fi
@@ -361,8 +362,8 @@ runs:
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       run: |
-        rl-secure init rl-store
-        rl-secure scan "$RL_SCAN_FILE" \
+        $RL_SECURE init rl-store
+        $RL_SECURE scan "$RL_SCAN_FILE" \
           --purl="${{ inputs.rl-package-url }}" \
           --rl-store=rl-store \
           --replace
@@ -373,11 +374,10 @@ runs:
       shell: bash
       run: |
         mkdir -p scan-results/rl-report
-        rl-secure report rl-json,rl-html,sarif \
+        $RL_SECURE report rl-json,rl-html,sarif \
           --purl="${{ inputs.rl-package-url }}" \
           --rl-store=rl-store \
           --output-path=scan-results/rl-report
-        # Copy main JSON report to scan-results for attestation
         if [ -f scan-results/rl-report/report.rl.json ]; then
           cp scan-results/rl-report/report.rl.json scan-results/rl-results.json
         fi
