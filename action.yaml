@@ -335,9 +335,10 @@ runs:
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       run: |
-        command -v python3 &> /dev/null || sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-pip > /dev/null
-        pip install rl-deploy
-        rl-deploy install "${{ github.workspace }}/rl-secure-install" \
+        command -v python3 &> /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-venv > /dev/null; }
+        python3 -m venv /tmp/rl-venv
+        /tmp/rl-venv/bin/pip install rl-deploy
+        /tmp/rl-venv/bin/rl-deploy install "${{ github.workspace }}/rl-secure-install" \
           --encoded-key="${{ inputs.rl-encoded-license }}" \
           --site-key="${{ inputs.rl-site-key }}"
         echo "RL_SECURE=${{ github.workspace }}/rl-secure-install/rl-secure" >> $GITHUB_ENV
