@@ -340,7 +340,7 @@ runs:
         rl-deploy install "${{ github.workspace }}/rl-secure-install" \
           --encoded-key="${{ inputs.rl-encoded-license }}" \
           --site-key="${{ inputs.rl-site-key }}"
-        echo "RL_SECURE=${{ github.workspace }}/rl-secure-install/bin/rl-secure" >> $GITHUB_ENV
+        echo "RL_SECURE=${{ github.workspace }}/rl-secure-install/rl-secure" >> $GITHUB_ENV
 
     - name: ReversingLabs - Prepare artifact
       if: ${{ inputs.rl-scanner == 'true' }}
