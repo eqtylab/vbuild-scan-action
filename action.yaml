@@ -215,13 +215,15 @@ runs:
           -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
 
     - name: Veracode Pipeline Scan (source) - Run
+      id: veracode-pipeline
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
       uses: eqtylab/Veracode-pipeline-scan-action@master
       with:
         vid: ${{ inputs.veracode-api-id }}
         vkey: ${{ inputs.veracode-api-key }}
         file: veracode-upload.zip
-        fail_build: 'false'
+        fail_build: 'true'
+        fail_on_severity: 'Very High,High'
       continue-on-error: true
 
     - name: Collect Veracode pipeline scan results
@@ -247,6 +249,7 @@ runs:
       continue-on-error: true
 
     - name: Veracode Container Scan (image)
+      id: veracode-container-scan
       if: ${{ inputs.veracode == 'true' && inputs.image != '' }}
       uses: eqtylab/container_iac_secrets_scanning@main
       with:
@@ -257,6 +260,20 @@ runs:
         source: ${{ inputs.image }}
         format: json
         fail_build: 'false'
+      continue-on-error: true
+
+    - name: Veracode Container Scan - check severity
+      id: veracode-container
+      if: ${{ inputs.veracode == 'true' && inputs.image != '' }}
+      shell: bash
+      run: |
+        if [ -f results.json ]; then
+          HIGH_CRIT=$(jq '[.. | objects | select(has("severity")) | select((.severity | ascii_downcase) == "high" or (.severity | ascii_downcase) == "critical")] | length' results.json 2>/dev/null || echo "0")
+          if [ "$HIGH_CRIT" -gt 0 ]; then
+            echo "::error::Veracode container scan found $HIGH_CRIT high/critical findings"
+            exit 1
+          fi
+        fi
       continue-on-error: true
 
     - name: Veracode scan summary
@@ -363,6 +380,7 @@ runs:
         fi
 
     - name: ReversingLabs - Initialize store and scan
+      id: rl-scan
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       run: |
@@ -577,6 +595,20 @@ runs:
         path: scan-results/
         retention-days: 30
 
-    - name: Check scan exit code
+    - name: Check all scan exit codes
       shell: bash
-      run: exit $TRIVY_SCAN_EXIT_CODE
+      run: |
+        FAILED=0
+        if [ "${TRIVY_SCAN_EXIT_CODE:-0}" != "0" ]; then
+          echo "::error::Trivy scan failed (exit code: $TRIVY_SCAN_EXIT_CODE)"
+          FAILED=1
+        fi
+        if [ "${{ steps.veracode-pipeline.outcome }}" = "failure" ] || [ "${{ steps.veracode-container.outcome }}" = "failure" ]; then
+          echo "::error::Veracode scan failed"
+          FAILED=1
+        fi
+        if [ "${{ steps.rl-scan.outcome }}" = "failure" ]; then
+          echo "::error::ReversingLabs scan failed"
+          FAILED=1
+        fi
+        exit $FAILED
