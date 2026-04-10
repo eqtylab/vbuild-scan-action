@@ -1,0 +1,96 @@
+name: 'VBuild Cosign Attest Scan Results'
+description: 'Cosign sign and attest scan results (and optionally vbuild provenance) to a container image'
+
+inputs:
+  image:
+    description: 'Docker image reference to attest (e.g. ghcr.io/org/service:tag)'
+    required: true
+  scan-results-path:
+    description: 'Path to scan-results directory containing result files'
+    required: false
+    default: 'scan-results'
+  vbuild-manifest:
+    description: 'Path to vbuild-manifest.json to attest as provenance (optional)'
+    required: false
+    default: ''
+  cosign-version:
+    description: 'Cosign version to install'
+    required: false
+    default: '2.4.3'
+  sign-image:
+    description: 'Cosign sign the image (adds a base signature)'
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install cosign
+      uses: eqtylab/cosign-installer@main
+      with:
+        cosign-release: v${{ inputs.cosign-version }}
+
+    - name: Cosign sign image
+      if: ${{ inputs.sign-image == 'true' }}
+      shell: bash
+      run: |
+        cosign sign --yes ${{ inputs.image }}
+
+    - name: Cosign attest Trivy scan results
+      shell: bash
+      run: |
+        if [ -f ${{ inputs.scan-results-path }}/trivy-results.sarif ]; then
+          cosign attest \
+            --predicate ${{ inputs.scan-results-path }}/trivy-results.sarif \
+            --type vuln \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest Veracode scan results
+      shell: bash
+      run: |
+        VERACODE_FILE=""
+        if [ -f ${{ inputs.scan-results-path }}/veracode-container-results.json ]; then
+          VERACODE_FILE="${{ inputs.scan-results-path }}/veracode-container-results.json"
+        elif [ -f ${{ inputs.scan-results-path }}/veracode-pipeline-results.json ]; then
+          VERACODE_FILE="${{ inputs.scan-results-path }}/veracode-pipeline-results.json"
+        fi
+
+        if [ -n "$VERACODE_FILE" ]; then
+          cosign attest \
+            --predicate "$VERACODE_FILE" \
+            --type https://veracode.com/scan/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest ReversingLabs scan results
+      shell: bash
+      run: |
+        if [ -f ${{ inputs.scan-results-path }}/rl-results.json ]; then
+          cosign attest \
+            --predicate ${{ inputs.scan-results-path }}/rl-results.json \
+            --type https://reversinglabs.com/spectra/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+        if [ -f ${{ inputs.scan-results-path }}/rl-results.sarif ]; then
+          cosign attest \
+            --predicate ${{ inputs.scan-results-path }}/rl-results.sarif \
+            --type https://reversinglabs.com/spectra/sarif/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest vbuild provenance manifest
+      if: ${{ inputs.vbuild-manifest != '' }}
+      shell: bash
+      run: |
+        if [ -f "${{ inputs.vbuild-manifest }}" ]; then
+          cosign attest \
+            --predicate "${{ inputs.vbuild-manifest }}" \
+            --type https://eqtylab.io/vbuild/manifest/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
