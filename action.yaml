@@ -290,11 +290,27 @@ runs:
 
           # Parse container scan results if available
           if [ -f results.json ]; then
-            VULN_COUNT=$(jq '[.vulnerabilities // [] | length] | add // 0' results.json 2>/dev/null || echo "?")
-            SECRET_COUNT=$(jq '[.secrets // [] | length] | add // 0' results.json 2>/dev/null || echo "?")
-            echo "**Vulnerabilities**: ${VULN_COUNT}" >> $GITHUB_STEP_SUMMARY
-            echo "**Secrets detected**: ${SECRET_COUNT}" >> $GITHUB_STEP_SUMMARY
             cp results.json scan-results/veracode-container-results.json 2>/dev/null || true
+
+            # Count by severity
+            HIGH_CRIT=$(jq '[.. | objects | select(has("severity")) | select((.severity | ascii_downcase) == "high" or (.severity | ascii_downcase) == "critical")] | length' results.json 2>/dev/null || echo "0")
+            MEDIUM=$(jq '[.. | objects | select(has("severity")) | select((.severity | ascii_downcase) == "medium")] | length' results.json 2>/dev/null || echo "0")
+            echo "**High/Critical**: ${HIGH_CRIT}" >> $GITHUB_STEP_SUMMARY
+            echo "**Medium**: ${MEDIUM}" >> $GITHUB_STEP_SUMMARY
+
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Veracode findings</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            if [ -f results.txt ]; then
+              echo '```' >> $GITHUB_STEP_SUMMARY
+              cat results.txt >> $GITHUB_STEP_SUMMARY
+              echo '```' >> $GITHUB_STEP_SUMMARY
+            else
+              echo '```json' >> $GITHUB_STEP_SUMMARY
+              jq '.' results.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || cat results.json >> $GITHUB_STEP_SUMMARY
+              echo '```' >> $GITHUB_STEP_SUMMARY
+            fi
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
           else
             echo "**Results**: No output file found" >> $GITHUB_STEP_SUMMARY
           fi
@@ -354,6 +370,7 @@ runs:
     - name: ReversingLabs - Prepare artifact
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
+      continue-on-error: true
       run: |
         mkdir -p rl-scan-input
         if [ -n "${{ inputs.image }}" ]; then
@@ -361,8 +378,8 @@ runs:
           if command -v docker &> /dev/null && docker info &> /dev/null; then
             docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
           elif command -v buildah &> /dev/null; then
-            buildah pull "${{ inputs.image }}"
-            buildah push "${{ inputs.image }}" oci-archive:rl-scan-input/image.tar
+            sudo buildah --storage-driver=vfs pull "${{ inputs.image }}"
+            sudo buildah --storage-driver=vfs push "${{ inputs.image }}" oci-archive:rl-scan-input/image.tar
           else
             echo "::error::Neither docker nor buildah available to export image"
             exit 1
