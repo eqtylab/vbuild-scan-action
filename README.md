@@ -2,16 +2,35 @@
 
 A reusable GitHub Action for security, compliance, and license scanning with optional TEE-attested provenance via [vbuild](https://github.com/eqtylab/vbuild).
 
-## Usage
+This repo contains three actions:
+
+| Action | Path | Purpose |
+|--------|------|---------|
+| **Scan** | `eqtylab/vbuild-code-scanning@master` | Trivy, Veracode, and ReversingLabs scanning |
+| **Cosign Attest** | `eqtylab/vbuild-code-scanning/cosign-attest@master` | Sign and attest scan results to a container image |
+| **Verify** | `eqtylab/vbuild-code-scanning/verify@master` | Verify all attestations on a container image |
+
+## Scan Action
+
+Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning and ReversingLabs Spectra analysis. Supports both filesystem (`trivy fs`) and image (`trivy image`) scanning.
+
+### Usage
 
 ```yaml
-- uses: eqtylab/vbuild-scan-action@v1
+- uses: eqtylab/vbuild-code-scanning@master
   with:
-    sarif: true    # generate SARIF report
-    attest: true   # attest results with vbuild (requires TEE runner)
+    sarif: true
+    attest: true        # vbuild TEE attestation (requires vbuild runner)
+    image: my-image     # scan a container image instead of filesystem
+    veracode: true
+    veracode-api-id: ${{ secrets.VERACODE_API_ID }}
+    veracode-api-key: ${{ secrets.VERACODE_API_KEY }}
+    rl-scanner: true
+    rl-encoded-license: ${{ secrets.RLSECURE_ENCODED_LICENSE }}
+    rl-site-key: ${{ secrets.RLSECURE_SITE_KEY }}
 ```
 
-## Inputs
+### Inputs
 
 | Input | Description | Default |
 |-------|-------------|---------|
@@ -20,66 +39,191 @@ A reusable GitHub Action for security, compliance, and license scanning with opt
 | `attest` | Attest scan results with vbuild (requires TEE runner) | `false` |
 | `signer` | DID signer for vbuild attestation | `vcomp-notary` |
 | `artifact-name` | Name for the provenance artifact | `code-scan-provenance` |
-| `license-scanning` | Enable license scanning (restricted/unknown licenses only) | `false` |
-| `license-severity` | Severities for license scanning (`UNKNOWN` = unidentifiable) | `HIGH,CRITICAL,UNKNOWN` |
-| `ignored-licenses` | Comma-separated licenses to ignore (e.g. `LGPL-2.1,MIT`) | `''` |
-| `cargo-vendor` | Vendor Rust dependency sources before scanning so trivy detects licenses from source files via `--license-full` (requires `cargo` in PATH) | `false` |
+| `license-scanning` | Enable license scanning | `false` |
+| `license-severity` | Severities for license scanning | `HIGH,CRITICAL,UNKNOWN` |
+| `ignored-licenses` | Comma-separated licenses to ignore | `''` |
+| `cargo-vendor` | Vendor Rust sources for license detection | `false` |
+| `upload-artifact` | Upload scan results as a GitHub Actions artifact | `true` |
 | `install-trivy` | Install Trivy if not already in PATH | `true` |
+| `trivy-version` | Trivy version to install | `0.69.3` |
+| `image` | Docker image to scan (uses `trivy image` instead of `trivy fs`) | `''` |
+| `veracode` | Enable Veracode scanning | `false` |
+| `veracode-api-id` | Veracode API ID | `''` |
+| `veracode-api-key` | Veracode API Key | `''` |
+| `rl-scanner` | Enable ReversingLabs Spectra scanning | `false` |
+| `rl-encoded-license` | Base64-encoded rl-secure license | `''` |
+| `rl-site-key` | ReversingLabs site key | `''` |
+| `rl-package-url` | ReversingLabs package URL | `ci/scan@latest` |
 
-## Outputs
+### Outputs
 
-- **Step summary** with scan results and vulnerability counts
-- **`scan-results/security-scan-output.txt`** — vulnerability scan output
-- **`scan-results/license-scan-output.txt`** — license scan output (when `license-scanning: true`)
-- **`scan-results/trivy-results.sarif`** — SARIF report (when `sarif: true`)
+- **Step summary** with scan results from all enabled scanners
+- **`scan-results/`** directory containing:
+  - `trivy-results.sarif` — SARIF report (when `sarif: true`)
+  - `security-scan-output.txt` — Trivy vulnerability output
+  - `license-scan-output.txt` — license scan output (when `license-scanning: true`)
+  - `veracode-pipeline-results.json` — Veracode findings (when `veracode: true`, source scan)
+  - `veracode-results.sarif` — Veracode SARIF (when `veracode: true`, source scan)
+  - `veracode-container-results.json` — Veracode findings (when `veracode: true`, image scan)
+  - `rl-results.json` — ReversingLabs report (when `rl-scanner: true`)
+  - `rl-results.sarif` — ReversingLabs SARIF (when `rl-scanner: true`)
+  - `rl-report/` — Full RL reports including HTML viewer
 - **VBuild provenance artifact** with SLSA attestation and Sigstore signature (when `attest: true`)
 
-## Example: PR + Main Branch Pattern
+### Exit Code
 
-A typical setup runs two jobs — a lightweight PR check and a comprehensive attested scan on main:
+The action fails (non-zero exit) if any enabled scanner reports high/critical findings:
+- **Trivy**: fails on HIGH/CRITICAL vulnerabilities
+- **Veracode Pipeline Scan**: fails on Very High/High severity flaws
+- **Veracode Container Scan**: fails on high/critical severity findings
+- **ReversingLabs**: fails based on rl-secure policy (quality status)
+
+---
+
+## Cosign Attest Action
+
+Signs a container image and attests scan results using [cosign](https://github.com/sigstore/cosign) with keyless Sigstore signing. Use this after pushing an image to attach scan results as OCI attestations.
+
+### Usage
+
+```yaml
+- uses: eqtylab/vbuild-code-scanning/cosign-attest@master
+  with:
+    image: ghcr.io/eqtylab/my-service:sha-abc1234
+    scan-results-path: scan-results
+    vbuild-manifest: provenance/vbuild-manifest.json  # optional
+```
+
+Requires `id-token: write` permission for keyless signing and registry login before use.
+
+### Inputs
+
+| Input | Description | Default |
+|-------|-------------|---------|
+| `image` | Docker image reference to attest (required) | — |
+| `scan-results-path` | Path to scan-results directory | `scan-results` |
+| `vbuild-manifest` | Path to vbuild-manifest.json for provenance attestation | `''` |
+| `cosign-version` | Cosign version to install | `2.4.3` |
+| `sign-image` | Cosign sign the image (base signature) | `true` |
+
+### Attestation Types
+
+The action attests whichever result files exist in the scan-results directory:
+
+| File | Attestation Type |
+|------|-----------------|
+| `trivy-results.sarif` | `vuln` |
+| `veracode-pipeline-results.json` or `veracode-container-results.json` | `https://veracode.com/scan/v1` |
+| `rl-results.json` | `https://reversinglabs.com/spectra/v1` |
+| `rl-results.sarif` | `https://reversinglabs.com/spectra/sarif/v1` |
+| vbuild-manifest.json (via `vbuild-manifest` input) | `https://eqtylab.io/vbuild/manifest/v1` |
+
+### Example: Scan, Push, Attest
 
 ```yaml
 jobs:
-  scan-pr:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+  build-scan-push:
+    runs-on: vbuild
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      image_tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-scan-action@v1
-        with:
-          sarif: false
-          attest: false
 
-  scan-main:
-    if: github.ref == 'refs/heads/main'
-    runs-on: vbuild  # TEE-enabled runner
+      - run: make image.all
+
+      - name: Scan local image
+        uses: eqtylab/vbuild-code-scanning@master
+        with:
+          image: my-service
+          sarif: true
+          attest: true
+          signer: vcomp-notary
+
+      - run: make image.all.push
+
+  cosign-attest:
+    needs: build-scan-push
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-scan-action@v1
+      - uses: actions/download-artifact@v4
         with:
-          sarif: true
-          attest: true
-        continue-on-error: true  # report findings without blocking
+          name: code-scan-provenance-results
+          path: scan-results/
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: code-scan-provenance
+          path: provenance/
+
+      - name: Log in to registry
+        run: echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - uses: eqtylab/vbuild-code-scanning/cosign-attest@master
+        with:
+          image: ghcr.io/eqtylab/my-service:${{ needs.build-scan-push.outputs.image_tag }}
+          vbuild-manifest: provenance/vbuild-manifest.json
 ```
 
-## Using with Nix
+---
 
-If your project provides Trivy via a Nix dev shell, set `install-trivy: false` and export the dev shell to `PATH` first:
+## Verify Action
+
+Verifies cosign signature and all scan attestations on a container image. Use this as a gate before promoting or deploying an image.
+
+### Usage
 
 ```yaml
-- name: Build nix shell and export to PATH
-  run: nix develop .#default -c bash -c 'echo $PATH' | tr ':' '\n' >> $GITHUB_PATH
-
-- uses: eqtylab/vbuild-scan-action@v1
+- uses: eqtylab/vbuild-code-scanning/verify@master
   with:
-    install-trivy: false
+    image: ghcr.io/eqtylab/my-service:sha-abc1234
 ```
 
-This ensures the same Trivy version is used in CI as locally via the Nix dev shell.
+Requires `id-token: write` permission for cosign verification.
 
-## Viewing Attested Results
+### Inputs
 
-After a run with `attest: true`, the workflow summary includes a **VBuild Viewer** link to visualize the integrity graph, provenance chain, and embedded scan artifacts. Open the link in Firefox or Chrome (very long URL — some browsers may not handle it).
+| Input | Description | Default |
+|-------|-------------|---------|
+| `image` | Docker image reference to verify (required) | — |
+| `certificate-identity` | Regexp to match certificate identity | auto-derived from `github.repository` |
+| `certificate-oidc-issuer` | Expected OIDC issuer | `https://token.actions.githubusercontent.com` |
+| `cosign-version` | Cosign version to install | `2.4.3` |
+| `verify-signature` | Verify cosign image signature | `true` |
+| `verify-trivy` | Verify Trivy scan attestation | `true` |
+| `verify-veracode` | Verify Veracode scan attestation | `true` |
+| `verify-rl` | Verify ReversingLabs scan attestation | `true` |
+| `verify-vbuild` | Verify vbuild TEE provenance attestation | `true` |
+
+### Example: Verify Before Deploy
+
+```yaml
+jobs:
+  verify-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify all attestations
+        uses: eqtylab/vbuild-code-scanning/verify@master
+        with:
+          image: ghcr.io/eqtylab/my-service:1.2.3
+
+      - name: Deploy
+        run: # only runs if all attestations are verified
+```
+
+To skip specific verifications (e.g., if ReversingLabs wasn't used):
+
+```yaml
+- uses: eqtylab/vbuild-code-scanning/verify@master
+  with:
+    image: ghcr.io/eqtylab/my-service:1.2.3
+    verify-rl: false
+```
