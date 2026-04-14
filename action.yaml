@@ -361,6 +361,7 @@ runs:
           if command -v docker &> /dev/null && docker info &> /dev/null; then
             docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
           elif command -v buildah &> /dev/null; then
+            buildah pull "${{ inputs.image }}"
             buildah push "${{ inputs.image }}" oci-archive:rl-scan-input/image.tar
           else
             echo "::error::Neither docker nor buildah available to export image"
