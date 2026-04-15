@@ -59,9 +59,9 @@ inputs:
     required: false
     default: 'false'
   veracode-severity:
-    description: 'Comma-separated Veracode severity levels that fail the build (e.g. Critical, High, Medium)'
+    description: 'Comma-separated Veracode severity levels that fail the build. Container scans use Critical/High/Medium; pipeline scans use Very High/High/Medium.'
     required: false
-    default: 'Critical,High'
+    default: 'Critical,Very High,High'
   veracode-api-id:
     description: 'Veracode API ID'
     required: false
