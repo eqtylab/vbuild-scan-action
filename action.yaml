@@ -2,8 +2,8 @@ name: 'VBuild Scan Action'
 description: 'Security, compliance, and license scanning with optional TEE-attested provenance'
 
 inputs:
-  severity:
-    description: 'Comma-separated severities to scan for'
+  trivy-severity:
+    description: 'Comma-separated Trivy severities that fail the build'
     required: false
     default: 'HIGH,CRITICAL'
   sarif:
@@ -58,6 +58,10 @@ inputs:
     description: 'Enable Veracode scanning (pipeline scan for source, container scan for images)'
     required: false
     default: 'false'
+  veracode-severity:
+    description: 'Comma-separated Veracode severity levels that fail the build (e.g. Critical, High, Medium)'
+    required: false
+    default: 'Critical,High'
   veracode-api-id:
     description: 'Veracode API ID'
     required: false
@@ -130,7 +134,7 @@ runs:
         fi
 
         # Vulnerability scan (runs before vendor so only repo sources are scanned, not dependency sources)
-        $SCAN_CMD --scanners vuln --severity ${{ inputs.severity }} --exit-code 1 $SCAN_TARGET 2>&1 | tee scan-results/security-scan-output.txt
+        $SCAN_CMD --scanners vuln --severity ${{ inputs.trivy-severity }} --exit-code 1 $SCAN_TARGET 2>&1 | tee scan-results/security-scan-output.txt
         SCAN_EXIT_CODE=${PIPESTATUS[0]}
 
         # Vendor Rust sources for license scanning (filesystem only — not applicable for image scans)
@@ -163,7 +167,7 @@ runs:
         if [ -n "${{ inputs.image }}" ]; then
           echo "**Scan target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
         fi
-        echo "**Severity filter**: \`${{ inputs.severity }}\`" >> $GITHUB_STEP_SUMMARY
+        echo "**Severity filter**: \`${{ inputs.trivy-severity }}\`" >> $GITHUB_STEP_SUMMARY
 
         if [ "${{ inputs.sarif }}" = "true" ]; then
           echo "**SARIF report**: available in workflow artifacts" >> $GITHUB_STEP_SUMMARY
@@ -173,9 +177,9 @@ runs:
 
         if [ $SCAN_EXIT_CODE -ne 0 ]; then
           echo "**Vulnerabilities detected!**" >> $GITHUB_STEP_SUMMARY
-          echo "::warning title=Security Vulnerabilities Found::${{ inputs.severity }} vulnerabilities detected. Check the Summary tab for details."
+          echo "::warning title=Security Vulnerabilities Found::${{ inputs.trivy-severity }} vulnerabilities detected. Check the Summary tab for details."
         else
-          echo "**No ${{ inputs.severity }} vulnerabilities found**" >> $GITHUB_STEP_SUMMARY
+          echo "**No ${{ inputs.trivy-severity }} vulnerabilities found**" >> $GITHUB_STEP_SUMMARY
         fi
 
         echo "" >> $GITHUB_STEP_SUMMARY
@@ -223,7 +227,7 @@ runs:
         vkey: ${{ inputs.veracode-api-key }}
         file: veracode-upload.zip
         fail_build: 'true'
-        fail_on_severity: 'Very High,High'
+        fail_on_severity: ${{ inputs.veracode-severity }}
       continue-on-error: true
 
     - name: Collect Veracode pipeline scan results
@@ -268,9 +272,12 @@ runs:
       shell: bash
       run: |
         if [ -f results.json ]; then
-          HIGH_CRIT=$(jq '[.. | objects | select(has("severity")) | select((.severity | ascii_downcase) == "high" or (.severity | ascii_downcase) == "critical")] | length' results.json 2>/dev/null || echo "0")
-          if [ "$HIGH_CRIT" -gt 0 ]; then
-            echo "::error::Veracode container scan found $HIGH_CRIT high/critical findings"
+          # Build jq filter from severity input
+          SEVERITIES="${{ inputs.veracode-severity }}"
+          JQ_FILTER=$(echo "$SEVERITIES" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | awk '{printf ".vulnerability.severity == \"%s\" or ", $0}' | sed 's/ or $//')
+          MATCH_COUNT=$(jq "[.vulnerabilities.matches[] | select($JQ_FILTER)] | length" results.json 2>/dev/null || echo "0")
+          if [ "$MATCH_COUNT" -gt 0 ]; then
+            echo "::error::Veracode container scan found $MATCH_COUNT findings at severity: $SEVERITIES"
             exit 1
           fi
         fi
@@ -293,8 +300,8 @@ runs:
             cp results.json scan-results/veracode-container-results.json 2>/dev/null || true
 
             # Count by severity
-            HIGH_CRIT=$(jq '[.. | objects | select(has("severity")) | select((.severity | ascii_downcase) == "high" or (.severity | ascii_downcase) == "critical")] | length' results.json 2>/dev/null || echo "0")
-            MEDIUM=$(jq '[.. | objects | select(has("severity")) | select((.severity | ascii_downcase) == "medium")] | length' results.json 2>/dev/null || echo "0")
+            HIGH_CRIT=$(jq '[.vulnerabilities.matches[] | select(.vulnerability.severity == "High" or .vulnerability.severity == "Critical")] | length' results.json 2>/dev/null || echo "0")
+            MEDIUM=$(jq '[.vulnerabilities.matches[] | select(.vulnerability.severity == "Medium")] | length' results.json 2>/dev/null || echo "0")
             echo "**High/Critical**: ${HIGH_CRIT}" >> $GITHUB_STEP_SUMMARY
             echo "**Medium**: ${MEDIUM}" >> $GITHUB_STEP_SUMMARY
 
@@ -575,11 +582,22 @@ runs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Components**: ${COMPONENTS} | **Dependencies**: ${DEPS}" >> $GITHUB_STEP_SUMMARY
 
+          # Summary of key findings (full report in workflow artifacts)
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "<details><summary>Full JSON report</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "<details><summary>Report summary</summary>" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```json' >> $GITHUB_STEP_SUMMARY
-          jq '.' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY || cat scan-results/rl-results.json >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          jq -r '
+            "Quality: \(.report.info.file.quality.status) (severity: \(.report.info.file.quality.severity))",
+            "",
+            "Assessments:",
+            (.report.metadata.assessments | to_entries[] | "  \(.key): \(.value.status) (\(.value.label // "n/a"), count: \(.value.count // 0))"),
+            "",
+            "Statistics:",
+            "  Components: \(.report.info.statistics.components // 0)",
+            "  Dependencies: \(.report.info.statistics.dependencies // 0)",
+            "  Vulnerabilities: \(.report.info.statistics.vulnerabilities.total // 0) (critical: \(.report.info.statistics.vulnerabilities.critical // 0), high: \(.report.info.statistics.vulnerabilities.high // 0), medium: \(.report.info.statistics.vulnerabilities.medium // 0))"
+          ' scan-results/rl-results.json 2>/dev/null >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           echo "</details>" >> $GITHUB_STEP_SUMMARY
         else
