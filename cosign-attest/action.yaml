@@ -9,8 +9,12 @@ inputs:
     description: 'Path to scan-results directory containing result files'
     required: false
     default: 'scan-results'
-  vbuild-manifest:
-    description: 'Path to vbuild-manifest.json to attest as provenance (optional)'
+  docker-vbuild-manifest:
+    description: 'Path to docker_vbuild_manifest.json to attest as build provenance (optional)'
+    required: false
+    default: ''
+  scan-vbuild-manifest:
+    description: 'Path to scan_vbuild_manifest.json to attest as scan provenance (optional)'
     required: false
     default: ''
   cosign-version:
@@ -83,14 +87,26 @@ runs:
             ${{ inputs.image }}
         fi
 
-    - name: Cosign attest vbuild provenance manifest
-      if: ${{ inputs.vbuild-manifest != '' }}
+    - name: Cosign attest docker vbuild provenance manifest
+      if: ${{ inputs.docker-vbuild-manifest != '' }}
       shell: bash
       run: |
-        if [ -f "${{ inputs.vbuild-manifest }}" ]; then
+        if [ -f "${{ inputs.docker-vbuild-manifest }}" ]; then
           cosign attest \
-            --predicate "${{ inputs.vbuild-manifest }}" \
+            --predicate "${{ inputs.docker-vbuild-manifest }}" \
             --type https://eqtylab.io/vbuild/manifest/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest scan vbuild provenance manifest
+      if: ${{ inputs.scan-vbuild-manifest != '' }}
+      shell: bash
+      run: |
+        if [ -f "${{ inputs.scan-vbuild-manifest }}" ]; then
+          cosign attest \
+            --predicate "${{ inputs.scan-vbuild-manifest }}" \
+            --type https://eqtylab.io/vbuild/scan-manifest/v1 \
             --yes \
             ${{ inputs.image }}
         fi
