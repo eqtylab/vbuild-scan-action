@@ -22,6 +22,10 @@ inputs:
     description: 'Name for the provenance artifact'
     required: false
     default: 'code-scan-provenance'
+  results-artifact-name:
+    description: 'Name for the scan results artifact (defaults to <artifact-name>-results)'
+    required: false
+    default: ''
   license-scanning:
     description: 'Enable license scanning (reports restricted/unknown licenses at the configured severity)'
     required: false
@@ -627,7 +631,7 @@ runs:
       if: ${{ inputs.upload-artifact == 'true' }}
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ inputs.artifact-name }}-results
+        name: ${{ inputs.results-artifact-name || format('{0}-results', inputs.artifact-name) }}
         path: scan-results/
         retention-days: 30
 
