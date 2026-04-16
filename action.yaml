@@ -94,6 +94,10 @@ inputs:
     description: 'Enable Trivy misconfiguration scanning (Helm charts, Dockerfiles, Terraform, etc.)'
     required: false
     default: 'false'
+  exclude-dirs:
+    description: 'Space-separated list of directories to exclude from Veracode and ReversingLabs source zips (e.g. ".vbuild-actions .custom-tools")'
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -264,8 +268,12 @@ runs:
       shell: bash
       run: |
         echo "Packaging source for Veracode pipeline scan..."
-        zip -r veracode-upload.zip . \
-          -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz"
+        EXTRA_EXCLUDES=""
+        for dir in ${{ inputs.exclude-dirs }}; do
+          EXTRA_EXCLUDES="$EXTRA_EXCLUDES -x \"${dir}/*\""
+        done
+        eval zip -r veracode-upload.zip . \
+          -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" $EXTRA_EXCLUDES
 
     - name: Veracode Pipeline Scan (source) - Run
       id: veracode-pipeline
@@ -446,9 +454,13 @@ runs:
           if [ -f veracode-upload.zip ]; then
             cp veracode-upload.zip rl-scan-input/source.zip
           else
-            zip -r rl-scan-input/source.zip . \
+            RL_EXTRA_EXCLUDES=""
+            for dir in ${{ inputs.exclude-dirs }}; do
+              RL_EXTRA_EXCLUDES="$RL_EXTRA_EXCLUDES -x \"${dir}/*\""
+            done
+            eval zip -r rl-scan-input/source.zip . \
               -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" \
-              -x "rl-secure-install/*" -x "rl-store/*" -x "rl-scan-input/*" -x "scan-results/*"
+              -x "rl-secure-install/*" -x "rl-store/*" -x "rl-scan-input/*" -x "scan-results/*" $RL_EXTRA_EXCLUDES
           fi
           echo "RL_SCAN_FILE=rl-scan-input/source.zip" >> $GITHUB_ENV
         fi
