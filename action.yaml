@@ -90,6 +90,10 @@ inputs:
     description: 'ReversingLabs package URL (e.g. project/package@version)'
     required: false
     default: 'ci/scan@latest'
+  misconfig:
+    description: 'Enable Trivy misconfiguration scanning (Helm charts, Dockerfiles, Terraform, etc.)'
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -213,6 +217,47 @@ runs:
 
         # Pass exit code to final step via env so SARIF upload and attestation always run
         echo "TRIVY_SCAN_EXIT_CODE=$SCAN_EXIT_CODE" >> $GITHUB_ENV
+
+    - name: Misconfiguration scan
+      if: ${{ inputs.misconfig == 'true' && inputs.image == '' }}
+      shell: bash
+      run: |
+        set +e
+
+        # SARIF report (if requested)
+        if [ "${{ inputs.sarif }}" = "true" ]; then
+          trivy config --format sarif --output scan-results/trivy-misconfig-results.sarif .
+        fi
+
+        # Misconfiguration scan
+        trivy config --severity ${{ inputs.trivy-severity }} --exit-code 1 . 2>&1 | tee scan-results/trivy-misconfig-output.txt
+        MISCONFIG_EXIT_CODE=${PIPESTATUS[0]}
+
+        set -e
+
+        # Step summary
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### Misconfiguration Scan" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Severity filter**: \`${{ inputs.trivy-severity }}\`" >> $GITHUB_STEP_SUMMARY
+
+        if [ $MISCONFIG_EXIT_CODE -ne 0 ]; then
+          echo "**Misconfigurations detected!**" >> $GITHUB_STEP_SUMMARY
+          echo "::warning title=Misconfigurations Found::${{ inputs.trivy-severity }} misconfigurations detected. Check the Summary tab for details."
+        else
+          echo "**No ${{ inputs.trivy-severity }} misconfigurations found**" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "<details><summary>Misconfiguration scan output</summary>" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo '```console' >> $GITHUB_STEP_SUMMARY
+        cat scan-results/trivy-misconfig-output.txt >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        echo "</details>" >> $GITHUB_STEP_SUMMARY
+
+        # Pass exit code to final step
+        echo "MISCONFIG_SCAN_EXIT_CODE=$MISCONFIG_EXIT_CODE" >> $GITHUB_ENV
 
     - name: Veracode Pipeline Scan (source)
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
@@ -617,6 +662,8 @@ runs:
           trivy-results.sarif
           security-scan-output.txt
           license-scan-output.txt
+          trivy-misconfig-results.sarif
+          trivy-misconfig-output.txt
           veracode-pipeline-results.json
           veracode-results.sarif
           veracode-container-results.json
@@ -641,6 +688,10 @@ runs:
         FAILED=0
         if [ "${TRIVY_SCAN_EXIT_CODE:-0}" != "0" ]; then
           echo "::error::Trivy scan failed (exit code: $TRIVY_SCAN_EXIT_CODE)"
+          FAILED=1
+        fi
+        if [ "${MISCONFIG_SCAN_EXIT_CODE:-0}" != "0" ]; then
+          echo "::error::Trivy misconfiguration scan failed (exit code: $MISCONFIG_SCAN_EXIT_CODE)"
           FAILED=1
         fi
         if [ "${{ steps.veracode-pipeline.outcome }}" = "failure" ] || [ "${{ steps.veracode-container.outcome }}" = "failure" ]; then
