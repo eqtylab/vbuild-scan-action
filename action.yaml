@@ -140,13 +140,19 @@ runs:
           SCAN_CMD="trivy fs"
         fi
 
+        # Build --skip-dirs flags from exclude-dirs input
+        SKIP_DIRS_FLAGS=""
+        for dir in ${{ inputs.exclude-dirs }}; do
+          SKIP_DIRS_FLAGS="$SKIP_DIRS_FLAGS --skip-dirs $dir"
+        done
+
         # SARIF report (if requested)
         if [ "${{ inputs.sarif }}" = "true" ]; then
-          $SCAN_CMD --format sarif --output scan-results/trivy-results.sarif $SCAN_TARGET
+          $SCAN_CMD --format sarif --output scan-results/trivy-results.sarif $SKIP_DIRS_FLAGS $SCAN_TARGET
         fi
 
         # Vulnerability scan (runs before vendor so only repo sources are scanned, not dependency sources)
-        $SCAN_CMD --scanners vuln --severity ${{ inputs.trivy-severity }} --exit-code 1 $SCAN_TARGET 2>&1 | tee scan-results/security-scan-output.txt
+        $SCAN_CMD --scanners vuln --severity ${{ inputs.trivy-severity }} --exit-code 1 $SKIP_DIRS_FLAGS $SCAN_TARGET 2>&1 | tee scan-results/security-scan-output.txt
         SCAN_EXIT_CODE=${PIPESTATUS[0]}
 
         # Vendor Rust sources for license scanning (filesystem only — not applicable for image scans)
@@ -163,7 +169,7 @@ runs:
         if [ "${{ inputs.license-scanning }}" = "true" ]; then
           IGNORED_FLAGS=""
           [ -n "${{ inputs.ignored-licenses }}" ] && IGNORED_FLAGS="--ignored-licenses ${{ inputs.ignored-licenses }}"
-          $SCAN_CMD --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 $SCAN_TARGET 2>&1 | tee scan-results/license-scan-output.txt
+          $SCAN_CMD --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 $SKIP_DIRS_FLAGS $SCAN_TARGET 2>&1 | tee scan-results/license-scan-output.txt
           LICENSE_EXIT_CODE=${PIPESTATUS[0]}
           [ $LICENSE_EXIT_CODE -ne 0 ] && SCAN_EXIT_CODE=$LICENSE_EXIT_CODE
         fi
