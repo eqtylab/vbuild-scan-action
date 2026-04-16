@@ -268,12 +268,11 @@ runs:
       shell: bash
       run: |
         echo "Packaging source for Veracode pipeline scan..."
-        EXTRA_EXCLUDES=""
+        EXCLUDE_ARGS=(-x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz")
         for dir in ${{ inputs.exclude-dirs }}; do
-          EXTRA_EXCLUDES="$EXTRA_EXCLUDES -x \"${dir}/*\""
+          EXCLUDE_ARGS+=(-x "${dir}/*")
         done
-        eval zip -r veracode-upload.zip . \
-          -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" $EXTRA_EXCLUDES
+        zip -r veracode-upload.zip . "${EXCLUDE_ARGS[@]}"
 
     - name: Veracode Pipeline Scan (source) - Run
       id: veracode-pipeline
@@ -408,7 +407,7 @@ runs:
             echo '```' >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           else
-            echo "**Results**: No findings file found" >> $GITHUB_STEP_SUMMARY
+            echo "**No findings** — scan completed successfully with no issues." >> $GITHUB_STEP_SUMMARY
           fi
         fi
 
@@ -454,13 +453,11 @@ runs:
           if [ -f veracode-upload.zip ]; then
             cp veracode-upload.zip rl-scan-input/source.zip
           else
-            RL_EXTRA_EXCLUDES=""
+            RL_EXCLUDE_ARGS=(-x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" -x "rl-secure-install/*" -x "rl-store/*" -x "rl-scan-input/*" -x "scan-results/*")
             for dir in ${{ inputs.exclude-dirs }}; do
-              RL_EXTRA_EXCLUDES="$RL_EXTRA_EXCLUDES -x \"${dir}/*\""
+              RL_EXCLUDE_ARGS+=(-x "${dir}/*")
             done
-            eval zip -r rl-scan-input/source.zip . \
-              -x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" \
-              -x "rl-secure-install/*" -x "rl-store/*" -x "rl-scan-input/*" -x "scan-results/*" $RL_EXTRA_EXCLUDES
+            zip -r rl-scan-input/source.zip . "${RL_EXCLUDE_ARGS[@]}"
           fi
           echo "RL_SCAN_FILE=rl-scan-input/source.zip" >> $GITHUB_ENV
         fi
