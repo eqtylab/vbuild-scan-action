@@ -33,10 +33,22 @@ inputs:
     description: 'Verify ReversingLabs Spectra scan attestation'
     required: false
     default: 'true'
+  verify-image-scan:
+    description: 'Verify Trivy image scan attestation'
+    required: false
+    default: 'false'
   verify-vbuild:
-    description: 'Verify vbuild TEE provenance attestation'
+    description: 'Verify vbuild docker build provenance attestation'
     required: false
     default: 'true'
+  verify-source-scan-vbuild:
+    description: 'Verify vbuild source scan provenance attestation'
+    required: false
+    default: 'true'
+  verify-image-scan-vbuild:
+    description: 'Verify vbuild image scan provenance attestation'
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -100,13 +112,46 @@ runs:
           --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
           ${{ inputs.image }}
 
-    - name: Verify vbuild provenance attestation
+    - name: Verify Trivy image scan attestation
+      if: ${{ inputs.verify-image-scan == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying Trivy image scan attestation..."
+        cosign verify-attestation \
+          --type https://eqtylab.io/trivy/image-scan/v1 \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify vbuild docker build provenance attestation
       if: ${{ inputs.verify-vbuild == 'true' }}
       shell: bash
       run: |
-        echo "Verifying vbuild TEE provenance attestation..."
+        echo "Verifying vbuild docker build provenance attestation..."
         cosign verify-attestation \
           --type https://eqtylab.io/vbuild/manifest/v1 \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify vbuild source scan provenance attestation
+      if: ${{ inputs.verify-source-scan-vbuild == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying vbuild source scan provenance attestation..."
+        cosign verify-attestation \
+          --type https://eqtylab.io/vbuild/source-scan-manifest/v1 \
+          --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
+          --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
+          ${{ inputs.image }}
+
+    - name: Verify vbuild image scan provenance attestation
+      if: ${{ inputs.verify-image-scan-vbuild == 'true' }}
+      shell: bash
+      run: |
+        echo "Verifying vbuild image scan provenance attestation..."
+        cosign verify-attestation \
+          --type https://eqtylab.io/vbuild/image-scan-manifest/v1 \
           --certificate-identity-regexp "${{ steps.identity.outputs.regexp }}" \
           --certificate-oidc-issuer "${{ inputs.certificate-oidc-issuer }}" \
           ${{ inputs.image }}

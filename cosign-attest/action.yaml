@@ -5,16 +5,24 @@ inputs:
   image:
     description: 'Docker image reference to attest (e.g. ghcr.io/org/service:tag)'
     required: true
-  scan-results-path:
-    description: 'Path to scan-results directory containing result files'
-    required: false
-    default: 'scan-results'
-  docker-vbuild-manifest:
-    description: 'Path to docker_vbuild_manifest.json to attest as build provenance (optional)'
+  source-scan-results-path:
+    description: 'Path to source scan results directory containing result files'
     required: false
     default: ''
-  scan-vbuild-manifest:
-    description: 'Path to scan_vbuild_manifest.json to attest as scan provenance (optional)'
+  image-scan-results-path:
+    description: 'Path to image scan results directory containing result files'
+    required: false
+    default: ''
+  docker-vbuild-manifest:
+    description: 'Path to docker vbuild manifest to attest as build provenance (optional)'
+    required: false
+    default: ''
+  source-scan-vbuild-manifest:
+    description: 'Path to source scan vbuild manifest to attest as source scan provenance (optional)'
+    required: false
+    default: ''
+  image-scan-vbuild-manifest:
+    description: 'Path to image scan vbuild manifest to attest as image scan provenance (optional)'
     required: false
     default: ''
   cosign-version:
@@ -40,25 +48,29 @@ runs:
       run: |
         cosign sign --yes ${{ inputs.image }}
 
-    - name: Cosign attest Trivy scan results
+    # --- Source scan attestations ---
+
+    - name: Cosign attest source Trivy scan results
+      if: ${{ inputs.source-scan-results-path != '' }}
       shell: bash
       run: |
-        if [ -f ${{ inputs.scan-results-path }}/trivy-results.sarif ]; then
+        if [ -f ${{ inputs.source-scan-results-path }}/trivy-results.sarif ]; then
           cosign attest \
-            --predicate ${{ inputs.scan-results-path }}/trivy-results.sarif \
+            --predicate ${{ inputs.source-scan-results-path }}/trivy-results.sarif \
             --type vuln \
             --yes \
             ${{ inputs.image }}
         fi
 
     - name: Cosign attest Veracode scan results
+      if: ${{ inputs.source-scan-results-path != '' }}
       shell: bash
       run: |
         VERACODE_FILE=""
-        if [ -f ${{ inputs.scan-results-path }}/veracode-container-results.json ]; then
-          VERACODE_FILE="${{ inputs.scan-results-path }}/veracode-container-results.json"
-        elif [ -f ${{ inputs.scan-results-path }}/veracode-pipeline-results.json ]; then
-          VERACODE_FILE="${{ inputs.scan-results-path }}/veracode-pipeline-results.json"
+        if [ -f ${{ inputs.source-scan-results-path }}/veracode-container-results.json ]; then
+          VERACODE_FILE="${{ inputs.source-scan-results-path }}/veracode-container-results.json"
+        elif [ -f ${{ inputs.source-scan-results-path }}/veracode-pipeline-results.json ]; then
+          VERACODE_FILE="${{ inputs.source-scan-results-path }}/veracode-pipeline-results.json"
         fi
 
         if [ -n "$VERACODE_FILE" ]; then
@@ -70,22 +82,63 @@ runs:
         fi
 
     - name: Cosign attest ReversingLabs scan results
+      if: ${{ inputs.source-scan-results-path != '' }}
       shell: bash
       run: |
-        if [ -f ${{ inputs.scan-results-path }}/rl-results.json ]; then
+        if [ -f ${{ inputs.source-scan-results-path }}/rl-results.json ]; then
           cosign attest \
-            --predicate ${{ inputs.scan-results-path }}/rl-results.json \
+            --predicate ${{ inputs.source-scan-results-path }}/rl-results.json \
             --type https://reversinglabs.com/spectra/v1 \
             --yes \
             ${{ inputs.image }}
         fi
-        if [ -f ${{ inputs.scan-results-path }}/rl-results.sarif ]; then
+        if [ -f ${{ inputs.source-scan-results-path }}/rl-results.sarif ]; then
           cosign attest \
-            --predicate ${{ inputs.scan-results-path }}/rl-results.sarif \
+            --predicate ${{ inputs.source-scan-results-path }}/rl-results.sarif \
             --type https://reversinglabs.com/spectra/sarif/v1 \
             --yes \
             ${{ inputs.image }}
         fi
+
+    - name: Cosign attest source scan vbuild provenance manifest
+      if: ${{ inputs.source-scan-vbuild-manifest != '' }}
+      shell: bash
+      run: |
+        if [ -f "${{ inputs.source-scan-vbuild-manifest }}" ]; then
+          cosign attest \
+            --predicate "${{ inputs.source-scan-vbuild-manifest }}" \
+            --type https://eqtylab.io/vbuild/source-scan-manifest/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    # --- Image scan attestations ---
+
+    - name: Cosign attest image Trivy scan results
+      if: ${{ inputs.image-scan-results-path != '' }}
+      shell: bash
+      run: |
+        if [ -f ${{ inputs.image-scan-results-path }}/trivy-results.sarif ]; then
+          cosign attest \
+            --predicate ${{ inputs.image-scan-results-path }}/trivy-results.sarif \
+            --type https://eqtylab.io/trivy/image-scan/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    - name: Cosign attest image scan vbuild provenance manifest
+      if: ${{ inputs.image-scan-vbuild-manifest != '' }}
+      shell: bash
+      run: |
+        if [ -f "${{ inputs.image-scan-vbuild-manifest }}" ]; then
+          cosign attest \
+            --predicate "${{ inputs.image-scan-vbuild-manifest }}" \
+            --type https://eqtylab.io/vbuild/image-scan-manifest/v1 \
+            --yes \
+            ${{ inputs.image }}
+        fi
+
+    # --- Docker build provenance attestation ---
 
     - name: Cosign attest docker vbuild provenance manifest
       if: ${{ inputs.docker-vbuild-manifest != '' }}
@@ -95,18 +148,6 @@ runs:
           cosign attest \
             --predicate "${{ inputs.docker-vbuild-manifest }}" \
             --type https://eqtylab.io/vbuild/manifest/v1 \
-            --yes \
-            ${{ inputs.image }}
-        fi
-
-    - name: Cosign attest scan vbuild provenance manifest
-      if: ${{ inputs.scan-vbuild-manifest != '' }}
-      shell: bash
-      run: |
-        if [ -f "${{ inputs.scan-vbuild-manifest }}" ]; then
-          cosign attest \
-            --predicate "${{ inputs.scan-vbuild-manifest }}" \
-            --type https://eqtylab.io/vbuild/scan-manifest/v1 \
             --yes \
             ${{ inputs.image }}
         fi
