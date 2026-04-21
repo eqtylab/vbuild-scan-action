@@ -234,13 +234,19 @@ runs:
       run: |
         set +e
 
+        # Build --skip-dirs flags from exclude-dirs input
+        SKIP_DIRS_FLAGS=""
+        for dir in ${{ inputs.exclude-dirs }}; do
+          SKIP_DIRS_FLAGS="$SKIP_DIRS_FLAGS --skip-dirs $dir"
+        done
+
         # SARIF report (if requested)
         if [ "${{ inputs.sarif }}" = "true" ]; then
-          trivy config --format sarif --output scan-results/trivy-misconfig-results.sarif .
+          trivy config --format sarif --output scan-results/trivy-misconfig-results.sarif $SKIP_DIRS_FLAGS .
         fi
 
         # Misconfiguration scan
-        trivy config --severity ${{ inputs.trivy-severity }} --exit-code 1 . 2>&1 | tee scan-results/trivy-misconfig-output.txt
+        trivy config --severity ${{ inputs.trivy-severity }} --exit-code 1 $SKIP_DIRS_FLAGS . 2>&1 | tee scan-results/trivy-misconfig-output.txt
         MISCONFIG_EXIT_CODE=${PIPESTATUS[0]}
 
         set -e
