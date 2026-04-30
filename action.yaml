@@ -98,6 +98,26 @@ inputs:
     description: 'Space-separated list of directories to exclude from Veracode and ReversingLabs source zips (e.g. ".vbuild-actions .custom-tools")'
     required: false
     default: ''
+  zap:
+    description: 'Enable OWASP ZAP baseline DAST scan against a running web target'
+    required: false
+    default: 'false'
+  zap-target:
+    description: 'URL of the running application to scan with ZAP (e.g. https://app.dev.example.com)'
+    required: false
+    default: ''
+  zap-rules-file:
+    description: 'Optional path to a ZAP rules config file to tune alert severities'
+    required: false
+    default: ''
+  zap-version:
+    description: 'OWASP ZAP version to install'
+    required: false
+    default: '2.16.1'
+  zap-spider-max-duration:
+    description: 'Spider max duration in minutes for the ZAP baseline scan'
+    required: false
+    default: '5'
 runs:
   using: composite
   steps:
@@ -680,6 +700,116 @@ runs:
           echo "**Results**: No report file found" >> $GITHUB_STEP_SUMMARY
         fi
 
+    - name: ZAP - Install
+      if: ${{ inputs.zap == 'true' }}
+      shell: bash
+      run: |
+        if [ -z "${{ inputs.zap-target }}" ]; then
+          echo "::error::zap-target must be set when zap is enabled"
+          exit 1
+        fi
+        sudo apt-get update -qq && sudo apt-get install -y -qq default-jre > /dev/null 2>&1 || true
+        ZAP_VERSION="${{ inputs.zap-version }}"
+        wget -q "https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Linux.tar.gz"
+        tar -xzf "ZAP_${ZAP_VERSION}_Linux.tar.gz"
+        rm "ZAP_${ZAP_VERSION}_Linux.tar.gz"
+        echo "ZAP_HOME=${{ github.workspace }}/ZAP_${ZAP_VERSION}" >> $GITHUB_ENV
+
+    - name: ZAP - Run baseline DAST scan
+      id: zap-scan
+      if: ${{ inputs.zap == 'true' }}
+      shell: bash
+      run: |
+        set +e
+        mkdir -p zap-work
+
+        # Build an Automation Framework plan equivalent to a ZAP baseline scan
+        # (passive scanning during spidering — no active attacks against the target)
+        cat > zap-work/plan.yaml <<EOF
+        env:
+          contexts:
+            - name: target
+              urls:
+                - "${{ inputs.zap-target }}"
+          parameters:
+            failOnError: false
+            progressToStdout: true
+        jobs:
+          - type: passiveScan-config
+            parameters:
+              maxAlertsPerRule: 10
+          - type: spider
+            parameters:
+              maxDuration: ${{ inputs.zap-spider-max-duration }}
+              url: "${{ inputs.zap-target }}"
+          - type: passiveScan-wait
+            parameters:
+              maxDuration: 5
+          - type: report
+            parameters:
+              template: traditional-json
+              reportDir: $(pwd)/zap-work
+              reportFile: zap-report
+          - type: report
+            parameters:
+              template: traditional-html
+              reportDir: $(pwd)/zap-work
+              reportFile: zap-report
+          - type: report
+            parameters:
+              template: traditional-md
+              reportDir: $(pwd)/zap-work
+              reportFile: zap-report
+          - type: report
+            parameters:
+              template: traditional-xml
+              reportDir: $(pwd)/zap-work
+              reportFile: zap-report
+        EOF
+
+        "$ZAP_HOME/zap.sh" -cmd -silent -autorun zap-work/plan.yaml
+        ZAP_EXIT_CODE=$?
+
+        for ext in json html md xml; do
+          [ -f "zap-work/zap-report.${ext}" ] && mv "zap-work/zap-report.${ext}" "scan-results/zap-report.${ext}"
+        done
+        rm -rf zap-work
+        set -e
+
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### ZAP DAST Scan" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Target**: ${{ inputs.zap-target }}" >> $GITHUB_STEP_SUMMARY
+
+        if [ -f scan-results/zap-report.json ]; then
+          HIGH=$(jq '[.site[]?.alerts[]? | select(.riskcode == "3")] | length' scan-results/zap-report.json 2>/dev/null || echo "0")
+          MEDIUM=$(jq '[.site[]?.alerts[]? | select(.riskcode == "2")] | length' scan-results/zap-report.json 2>/dev/null || echo "0")
+          LOW=$(jq '[.site[]?.alerts[]? | select(.riskcode == "1")] | length' scan-results/zap-report.json 2>/dev/null || echo "0")
+          INFO=$(jq '[.site[]?.alerts[]? | select(.riskcode == "0")] | length' scan-results/zap-report.json 2>/dev/null || echo "0")
+          echo "**Alerts** — High: ${HIGH} | Medium: ${MEDIUM} | Low: ${LOW} | Informational: ${INFO}" >> $GITHUB_STEP_SUMMARY
+
+          if [ "${HIGH}" != "0" ] || [ "${MEDIUM}" != "0" ]; then
+            echo "::warning title=ZAP DAST::High/Medium alerts detected against ${{ inputs.zap-target }}"
+          fi
+        else
+          echo "**Result**: No JSON report produced (exit code ${ZAP_EXIT_CODE})" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        if [ -f scan-results/zap-report.md ]; then
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "<details><summary>ZAP markdown report</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          cat scan-results/zap-report.md >> $GITHUB_STEP_SUMMARY
+          echo "</details>" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        echo "ZAP_SCAN_EXIT_CODE=$ZAP_EXIT_CODE" >> $GITHUB_ENV
+
+    - name: ZAP - Clean up install
+      if: ${{ inputs.zap == 'true' }}
+      shell: bash
+      run: rm -rf "$ZAP_HOME"
+
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
       uses: eqtylab/vbuild-action@v0.12.0
@@ -696,6 +826,10 @@ runs:
           veracode-container-results.json
           rl-results.json
           rl-results.sarif
+          zap-report.json
+          zap-report.html
+          zap-report.md
+          zap-report.xml
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
         slsa-provenance: true
@@ -727,6 +861,10 @@ runs:
         fi
         if [ "${{ steps.rl-scan.outcome }}" = "failure" ]; then
           echo "::error::ReversingLabs scan failed"
+          FAILED=1
+        fi
+        if [ "${{ steps.zap-scan.outcome }}" = "failure" ]; then
+          echo "::error::ZAP DAST scan failed"
           FAILED=1
         fi
         exit $FAILED
