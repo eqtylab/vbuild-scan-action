@@ -767,7 +767,7 @@ runs:
               reportFile: zap-report
         EOF
 
-        "$ZAP_HOME/zap.sh" -cmd -silent -autorun zap-work/plan.yaml
+        "$ZAP_HOME/zap.sh" -cmd -silent -autorun "$(pwd)/zap-work/plan.yaml"
         ZAP_EXIT_CODE=$?
 
         for ext in json html md xml; do
@@ -863,8 +863,8 @@ runs:
           echo "::error::ReversingLabs scan failed"
           FAILED=1
         fi
-        if [ "${{ steps.zap-scan.outcome }}" = "failure" ]; then
-          echo "::error::ZAP DAST scan failed"
+        if [ "${ZAP_SCAN_EXIT_CODE:-0}" != "0" ]; then
+          echo "::error::ZAP DAST scan failed (exit code: $ZAP_SCAN_EXIT_CODE)"
           FAILED=1
         fi
         exit $FAILED
