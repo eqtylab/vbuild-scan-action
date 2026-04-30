@@ -752,17 +752,7 @@ runs:
               reportFile: zap-report
           - type: report
             parameters:
-              template: traditional-html
-              reportDir: $(pwd)/zap-work
-              reportFile: zap-report
-          - type: report
-            parameters:
               template: traditional-md
-              reportDir: $(pwd)/zap-work
-              reportFile: zap-report
-          - type: report
-            parameters:
-              template: traditional-xml
               reportDir: $(pwd)/zap-work
               reportFile: zap-report
         EOF
@@ -770,10 +760,9 @@ runs:
         "$ZAP_HOME/zap.sh" -cmd -silent -autorun "$(pwd)/zap-work/plan.yaml"
         ZAP_EXIT_CODE=$?
 
-        for ext in json html md xml; do
-          [ -f "zap-work/zap-report.${ext}" ] && mv "zap-work/zap-report.${ext}" "scan-results/zap-report.${ext}"
-        done
-        rm -rf zap-work
+        # JSON is the canonical artifact (attested + uploaded); markdown is summary-only
+        [ -f zap-work/zap-report.json ] && mv zap-work/zap-report.json scan-results/zap-report.json
+        ZAP_MD_REPORT="zap-work/zap-report.md"
         set -e
 
         echo "" >> $GITHUB_STEP_SUMMARY
@@ -795,13 +784,14 @@ runs:
           echo "**Result**: No JSON report produced (exit code ${ZAP_EXIT_CODE})" >> $GITHUB_STEP_SUMMARY
         fi
 
-        if [ -f scan-results/zap-report.md ]; then
+        if [ -f "$ZAP_MD_REPORT" ]; then
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "<details><summary>ZAP markdown report</summary>" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          cat scan-results/zap-report.md >> $GITHUB_STEP_SUMMARY
+          cat "$ZAP_MD_REPORT" >> $GITHUB_STEP_SUMMARY
           echo "</details>" >> $GITHUB_STEP_SUMMARY
         fi
+        rm -rf zap-work
 
         echo "ZAP_SCAN_EXIT_CODE=$ZAP_EXIT_CODE" >> $GITHUB_ENV
 
@@ -827,9 +817,6 @@ runs:
           rl-results.json
           rl-results.sarif
           zap-report.json
-          zap-report.html
-          zap-report.md
-          zap-report.xml
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
         slsa-provenance: true
