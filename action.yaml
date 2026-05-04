@@ -800,6 +800,21 @@ runs:
       shell: bash
       run: rm -rf "$ZAP_HOME"
 
+    - name: Write scan run metadata
+      if: ${{ inputs.attest == 'true' }}
+      shell: bash
+      run: |
+        jq -n \
+          --arg run_id "${GITHUB_RUN_ID}" \
+          --arg run_attempt "${GITHUB_RUN_ATTEMPT}" \
+          --arg sha "${GITHUB_SHA}" \
+          --arg ref "${GITHUB_REF}" \
+          --arg event "${GITHUB_EVENT_NAME}" \
+          --arg workflow "${GITHUB_WORKFLOW}" \
+          --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          '{run_id: $run_id, run_attempt: $run_attempt, sha: $sha, ref: $ref, event: $event, workflow: $workflow, timestamp: $timestamp}' \
+          > scan-results/run-metadata.json
+
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
       uses: eqtylab/vbuild-action@v0.12.0
@@ -817,6 +832,7 @@ runs:
           rl-results.json
           rl-results.sarif
           zap-report.json
+          run-metadata.json
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
         slsa-provenance: true
