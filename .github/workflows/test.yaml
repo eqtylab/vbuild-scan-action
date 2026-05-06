@@ -20,9 +20,11 @@ jobs:
       - name: Run scan action against this repo
         uses: ./
         with:
-          sarif: false
-          attest: false
+          sarif: true
+          attest: true
           install-trivy: true
-          upload-artifact: false
+          signer: vcomp-notary
+          artifact-name: test-scan-provenance
+          results-artifact-name: test-scan-results
           veracode: false
           rl-scanner: false
