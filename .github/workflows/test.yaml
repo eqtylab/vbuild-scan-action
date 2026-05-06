@@ -1,0 +1,28 @@
+name: Test scan action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, ready_for_review, reopened, synchronize]
+  workflow_dispatch:
+
+jobs:
+  self-scan:
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run scan action against this repo
+        uses: ./
+        with:
+          sarif: false
+          attest: false
+          install-trivy: true
+          upload-artifact: false
+          veracode: false
+          rl-scanner: false
