@@ -2,7 +2,7 @@ name: Test scan action
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
     types: [opened, ready_for_review, reopened, synchronize]
   workflow_dispatch:
