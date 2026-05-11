@@ -807,12 +807,15 @@ runs:
         jq -n \
           --arg run_id "${GITHUB_RUN_ID}" \
           --arg run_attempt "${GITHUB_RUN_ATTEMPT}" \
+          --arg job "${GITHUB_JOB}" \
+          --arg runner "${RUNNER_NAME}" \
           --arg sha "${GITHUB_SHA}" \
           --arg ref "${GITHUB_REF}" \
           --arg event "${GITHUB_EVENT_NAME}" \
           --arg workflow "${GITHUB_WORKFLOW}" \
-          --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-          '{run_id: $run_id, run_attempt: $run_attempt, sha: $sha, ref: $ref, event: $event, workflow: $workflow, timestamp: $timestamp}' \
+          --arg artifact_name "${{ inputs.artifact-name }}" \
+          --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" \
+          '{run_id: $run_id, run_attempt: $run_attempt, job: $job, runner: $runner, sha: $sha, ref: $ref, event: $event, workflow: $workflow, artifact_name: $artifact_name, timestamp: $timestamp}' \
           > scan-results/run-metadata.json
 
     - name: VBuild Provenance Attestation
