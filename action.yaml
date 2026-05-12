@@ -820,7 +820,7 @@ runs:
 
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@v0.12.0
+      uses: eqtylab/vbuild-action@fix/sigstore-409-recovery
       with:
         output: 'scan-results/'
         embedded-output-blobs: |
