@@ -118,6 +118,14 @@ inputs:
     description: 'Spider max duration in minutes for the ZAP baseline scan'
     required: false
     default: '5'
+  registry-username:
+    description: 'Container registry username for pulling images during scanning (falls back to TRIVY_USERNAME env var). Required when image is set and the registry is private.'
+    required: false
+    default: ''
+  registry-password:
+    description: 'Container registry password/token for pulling images during scanning (falls back to TRIVY_PASSWORD env var). Required when image is set and the registry is private.'
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -476,9 +484,25 @@ runs:
         mkdir -p rl-scan-input
         if [ -n "${{ inputs.image }}" ]; then
           echo "Saving container image for ReversingLabs scan..."
+
+          # Registry credentials: explicit inputs win, otherwise fall back to TRIVY_* env vars
+          REG_USER="${{ inputs.registry-username }}"
+          REG_PASS="${{ inputs.registry-password }}"
+          [ -z "$REG_USER" ] && REG_USER="$TRIVY_USERNAME"
+          [ -z "$REG_PASS" ] && REG_PASS="$TRIVY_PASSWORD"
+
           if command -v docker &> /dev/null && docker info &> /dev/null; then
+            if [ -n "$REG_USER" ] && [ -n "$REG_PASS" ]; then
+              REGISTRY=$(echo "${{ inputs.image }}" | cut -d/ -f1)
+              echo "$REG_PASS" | docker login "$REGISTRY" -u "$REG_USER" --password-stdin
+            fi
+            docker pull "${{ inputs.image }}"
             docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
           elif command -v buildah &> /dev/null; then
+            if [ -n "$REG_USER" ] && [ -n "$REG_PASS" ]; then
+              REGISTRY=$(echo "${{ inputs.image }}" | cut -d/ -f1)
+              echo "$REG_PASS" | sudo buildah login "$REGISTRY" -u "$REG_USER" --password-stdin
+            fi
             sudo buildah --storage-driver=vfs pull "${{ inputs.image }}"
             sudo buildah --storage-driver=vfs push "${{ inputs.image }}" oci-archive:rl-scan-input/image.tar
           else
