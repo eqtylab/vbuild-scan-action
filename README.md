@@ -34,26 +34,46 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 
 | Input | Description | Default |
 |-------|-------------|---------|
-| `severity` | Comma-separated severities to scan for | `HIGH,CRITICAL` |
+| `trivy-severity` | Comma-separated Trivy severities that fail the build | `HIGH,CRITICAL` |
 | `sarif` | Generate a SARIF report | `false` |
 | `attest` | Attest scan results with vbuild (requires TEE runner) | `false` |
 | `signer` | DID signer for vbuild attestation | `vcomp-notary` |
 | `artifact-name` | Name for the provenance artifact | `code-scan-provenance` |
-| `license-scanning` | Enable license scanning | `false` |
-| `license-severity` | Severities for license scanning | `HIGH,CRITICAL,UNKNOWN` |
+| `results-artifact-name` | Name for the scan results artifact | `scan-results` |
+| `license-scanning` | Enable license scanning (reports restricted/unknown licenses) | `false` |
+| `license-severity` | Severities for license scanning (UNKNOWN = unidentifiable) | `HIGH,CRITICAL,UNKNOWN` |
 | `ignored-licenses` | Comma-separated licenses to ignore | `''` |
-| `cargo-vendor` | Vendor Rust sources for license detection | `false` |
+| `cargo-vendor` | Vendor Rust sources for license detection (filesystem scans only) | `false` |
 | `upload-artifact` | Upload scan results as a GitHub Actions artifact | `true` |
 | `install-trivy` | Install Trivy if not already in PATH | `true` |
 | `trivy-version` | Trivy version to install | `0.69.3` |
 | `image` | Docker image to scan (uses `trivy image` instead of `trivy fs`) | `''` |
-| `veracode` | Enable Veracode scanning | `false` |
+| `registry-username` | Container registry username for pulling images (falls back to `TRIVY_USERNAME` env var). Required when `image` is set and the registry is private. | `''` |
+| `registry-password` | Container registry password/token for pulling images (falls back to `TRIVY_PASSWORD` env var). Required when `image` is set and the registry is private. | `''` |
+| `misconfig` | Enable Trivy misconfiguration scanning (Helm, Dockerfile, Terraform, etc.) — filesystem scans only | `false` |
+| `exclude-dirs` | Space-separated directories to exclude from Veracode and ReversingLabs source zips | `''` |
+| `veracode` | Enable Veracode scanning (pipeline scan for source, container scan for images) | `false` |
+| `veracode-severity` | Severities that fail the build. Pipeline: `Very High, High, Medium, Low, Very Low`. Container: `Critical, High, Medium`. | `Critical,High` |
 | `veracode-api-id` | Veracode API ID | `''` |
 | `veracode-api-key` | Veracode API Key | `''` |
 | `rl-scanner` | Enable ReversingLabs Spectra scanning | `false` |
 | `rl-encoded-license` | Base64-encoded rl-secure license | `''` |
 | `rl-site-key` | ReversingLabs site key | `''` |
-| `rl-package-url` | ReversingLabs package URL | `ci/scan@latest` |
+| `rl-package-url` | ReversingLabs package URL (`project/package@version`) | `ci/scan@latest` |
+| `zap` | Enable OWASP ZAP baseline DAST scan against a running web target | `false` |
+| `zap-target` | URL of the running application to scan (required when `zap: true`) | `''` |
+| `zap-rules-file` | Optional path to a ZAP rules config file to tune alert severities | `''` |
+| `zap-version` | OWASP ZAP version to install | `2.16.1` |
+| `zap-spider-max-duration` | Spider max duration in minutes for the ZAP baseline scan | `5` |
+
+### Image scanning credentials
+
+When `image` is set, the action authenticates to the registry to pull the image for:
+- Trivy image scanning (uses registry API directly, no local pull required)
+- ReversingLabs scanning (requires the image to be exportable via `docker save` or `buildah push oci-archive`)
+- Veracode container scanning (uses registry API directly)
+
+For private registries, pass `registry-username`/`registry-password` inputs, or set `TRIVY_USERNAME`/`TRIVY_PASSWORD` as step-level env vars. The action uses these for `docker login` / `buildah login` before pulling, and Trivy reads `TRIVY_USERNAME`/`TRIVY_PASSWORD` natively.
 
 ### Outputs
 
