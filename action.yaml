@@ -90,6 +90,10 @@ inputs:
     description: 'ReversingLabs package URL (e.g. project/package@version)'
     required: false
     default: 'ci/scan@latest'
+  rl-triage-file:
+    description: 'Path to a repository-level rl-secure policy file (e.g. .rl-secure/triage.policy) used to triage/suppress findings. Copied to <store>/.rl-secure/.repository-policy.info before scanning.'
+    required: false
+    default: ''
   misconfig:
     description: 'Enable Trivy misconfiguration scanning (Helm charts, Dockerfiles, Terraform, etc.)'
     required: false
@@ -554,6 +558,15 @@ runs:
       shell: bash
       run: |
         $RL_SECURE init rl-store
+        if [ -n "${{ inputs.rl-triage-file }}" ]; then
+          if [ -f "${{ inputs.rl-triage-file }}" ]; then
+            mkdir -p rl-store/.rl-secure
+            cp "${{ inputs.rl-triage-file }}" rl-store/.rl-secure/.repository-policy.info
+            echo "Applied rl-secure triage policy from ${{ inputs.rl-triage-file }}"
+          else
+            echo "::warning::rl-triage-file '${{ inputs.rl-triage-file }}' not found — proceeding without triage"
+          fi
+        fi
         $RL_SECURE scan "$RL_SCAN_FILE" \
           --purl="${{ inputs.rl-package-url }}" \
           --rl-store=rl-store \
