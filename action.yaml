@@ -476,6 +476,21 @@ runs:
           --site-key="${{ inputs.rl-site-key }}"
         echo "RL_SECURE=${{ github.workspace }}/rl-secure-install/rl-secure" >> $GITHUB_ENV
 
+    - name: ReversingLabs - Install buildah (fallback when docker unavailable)
+      if: ${{ inputs.rl-scanner == 'true' && inputs.image != '' }}
+      shell: bash
+      run: |
+        # Skip if docker is usable (preferred path) or buildah is already installed
+        if command -v docker &> /dev/null && docker info &> /dev/null; then
+          echo "docker available — skipping buildah install"
+          exit 0
+        fi
+        if command -v buildah &> /dev/null; then
+          echo "buildah already installed — skipping"
+          exit 0
+        fi
+        sudo apt-get update -qq && sudo apt-get install -y -qq buildah > /dev/null
+
     - name: ReversingLabs - Prepare artifact
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
