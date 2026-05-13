@@ -140,6 +140,15 @@ runs:
           sudo apt-get update -qq && sudo apt-get install -y -qq $DEPS > /dev/null
         fi
 
+    - name: Export registry credentials for downstream tools
+      if: ${{ inputs.registry-username != '' && inputs.registry-password != '' }}
+      shell: bash
+      run: |
+        # Trivy reads TRIVY_USERNAME/TRIVY_PASSWORD natively for private registries.
+        # Only set if not already provided as env vars so consumers can still override per-step.
+        [ -z "$TRIVY_USERNAME" ] && echo "TRIVY_USERNAME=${{ inputs.registry-username }}" >> $GITHUB_ENV
+        [ -z "$TRIVY_PASSWORD" ] && echo "TRIVY_PASSWORD=${{ inputs.registry-password }}" >> $GITHUB_ENV
+
     - name: Install Trivy
       if: ${{ inputs.install-trivy == 'true' }}
       shell: bash
