@@ -60,6 +60,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `rl-encoded-license` | Base64-encoded rl-secure license | `''` |
 | `rl-site-key` | ReversingLabs site key | `''` |
 | `rl-package-url` | ReversingLabs package URL (`project/package@version`) | `ci/scan@latest` |
+| `rl-triage-file` | Path to a repository-level rl-secure policy file (e.g. `.rl-secure/triage.policy`) used to triage/suppress findings. Copied to `<store>/.rl-secure/.repository-policy.info` before scanning. See [rl-secure policy configuration](https://docs.secure.software/cli/configuration/policy-configuration). | `''` |
 | `zap` | Enable OWASP ZAP baseline DAST scan against a running web target | `false` |
 | `zap-target` | URL of the running application to scan (required when `zap: true`) | `''` |
 | `zap-rules-file` | Optional path to a ZAP rules config file to tune alert severities | `''` |
