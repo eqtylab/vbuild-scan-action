@@ -122,6 +122,22 @@ inputs:
     description: 'Spider max duration in minutes for the ZAP baseline scan'
     required: false
     default: '5'
+  veracode-dast:
+    description: 'Enable Veracode DAST scan against a running web target (uses the Veracode CLI with a pre-configured target webhook)'
+    required: false
+    default: 'false'
+  veracode-dast-webhook:
+    description: 'Veracode DAST target webhook UUID. Generate this once per target in the Veracode platform UI (Scans & Analysis → DAST → target → Configure → Integrations).'
+    required: false
+    default: ''
+  veracode-dast-wait:
+    description: 'Wait for the Veracode DAST scan to complete and embed results. Default is background mode — kick off the scan and exit, since DAST scans take hours.'
+    required: false
+    default: 'false'
+  veracode-dast-fail-on-severity:
+    description: 'Comma-separated Veracode DAST severities that fail the build (used only when veracode-dast-wait=true). Allowed: very-high, high, medium, low, very-low, informational.'
+    required: false
+    default: 'high,very-high'
   registry-username:
     description: 'Container registry username for pulling images during scanning (falls back to TRIVY_USERNAME env var). Required when image is set and the registry is private.'
     required: false
@@ -861,6 +877,104 @@ runs:
       shell: bash
       run: rm -rf "$ZAP_HOME"
 
+    - name: Veracode DAST - Install CLI
+      if: ${{ inputs.veracode-dast == 'true' }}
+      shell: bash
+      run: |
+        if [ -z "${{ inputs.veracode-dast-webhook }}" ]; then
+          echo "::error::veracode-dast-webhook must be set when veracode-dast is enabled"
+          exit 1
+        fi
+        if ! command -v veracode &> /dev/null; then
+          curl -fsS https://tools.veracode.com/veracode-cli/install | sh
+          # Installer drops the binary in CWD; move it to a stable location on PATH
+          if [ -f ./veracode ]; then
+            sudo install -m 0755 ./veracode /usr/local/bin/veracode
+            rm -f ./veracode
+          fi
+        fi
+        veracode --version
+
+    - name: Veracode DAST - Run scan
+      id: veracode-dast-scan
+      if: ${{ inputs.veracode-dast == 'true' }}
+      shell: bash
+      env:
+        VERACODE_API_KEY_ID: ${{ inputs.veracode-api-id }}
+        VERACODE_API_KEY_SECRET: ${{ inputs.veracode-api-key }}
+      run: |
+        set +e
+        WEBHOOK="${{ inputs.veracode-dast-webhook }}"
+        SCAN_LOG=scan-results/veracode-dast-scan.log
+
+        if [ "${{ inputs.veracode-dast-wait }}" = "true" ]; then
+          veracode dynamic scan \
+            --webhook "$WEBHOOK" \
+            --fail-on-severity "${{ inputs.veracode-dast-fail-on-severity }}" \
+            2>&1 | tee "$SCAN_LOG"
+          VDAST_EXIT_CODE=${PIPESTATUS[0]}
+        else
+          # Background mode: kick off and exit. DAST scans take hours; nightly captures the run-id
+          # and any prior completed results, but does not block the CI job.
+          veracode dynamic scan --webhook "$WEBHOOK" --background 2>&1 | tee "$SCAN_LOG"
+          VDAST_EXIT_CODE=${PIPESTATUS[0]}
+        fi
+        set -e
+
+        # Extract analysis-run-id from CLI output (CLI prints a line containing the integer ID)
+        RUN_ID=$(grep -oE '[Aa]nalysis[ -]?run[ -]?(id|ID)?:?[[:space:]]*[0-9]+' "$SCAN_LOG" | grep -oE '[0-9]+$' | tail -1 || true)
+        [ -z "$RUN_ID" ] && RUN_ID=$(grep -oE '\b[0-9]{4,}\b' "$SCAN_LOG" | tail -1 || true)
+
+        jq -n \
+          --arg webhook "$WEBHOOK" \
+          --arg run_id "$RUN_ID" \
+          --arg mode "${{ inputs.veracode-dast-wait == 'true' && 'foreground' || 'background' }}" \
+          --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          --arg exit_code "$VDAST_EXIT_CODE" \
+          '{webhook: $webhook, analysis_run_id: $run_id, mode: $mode, started_at: $started, exit_code: ($exit_code | tonumber)}' \
+          > scan-results/veracode-dast-run.json
+
+        # If we waited and have a run-id, also pull JSON findings
+        if [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -n "$RUN_ID" ]; then
+          veracode dynamic results \
+            --webhook "$WEBHOOK" \
+            --analysis-run-id "$RUN_ID" \
+            --format json \
+            --output scan-results/veracode-dast-results.json 2>/dev/null || true
+        fi
+
+        # Summary
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### Veracode DAST Scan" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Target webhook**: \`$WEBHOOK\`" >> $GITHUB_STEP_SUMMARY
+        echo "**Mode**: ${{ inputs.veracode-dast-wait == 'true' && 'foreground (waited for completion)' || 'background (scan kicked off, runs async)' }}" >> $GITHUB_STEP_SUMMARY
+        if [ -n "$RUN_ID" ]; then
+          echo "**Analysis run ID**: \`$RUN_ID\`" >> $GITHUB_STEP_SUMMARY
+        fi
+
+        if [ -f scan-results/veracode-dast-results.json ]; then
+          # Count findings by severity. DAST JSON shape is documented loosely; tolerate missing fields.
+          TOTAL=$(jq '[.. | objects | select(has("severity")) | .severity] | length' scan-results/veracode-dast-results.json 2>/dev/null || echo "?")
+          echo "**Findings**: ${TOTAL}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "<details><summary>Veracode DAST results</summary>" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```json' >> $GITHUB_STEP_SUMMARY
+          jq '.' scan-results/veracode-dast-results.json | head -200 >> $GITHUB_STEP_SUMMARY 2>/dev/null
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "</details>" >> $GITHUB_STEP_SUMMARY
+        else
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Findings not embedded in this run (background mode). View at https://web.analysiscenter.veracode.com/." >> $GITHUB_STEP_SUMMARY
+        fi
+
+        if [ "$VDAST_EXIT_CODE" != "0" ] && [ "${{ inputs.veracode-dast-wait }}" = "true" ]; then
+          echo "::warning title=Veracode DAST::Scan reported issues at or above ${{ inputs.veracode-dast-fail-on-severity }} (exit code $VDAST_EXIT_CODE)"
+        fi
+
+        echo "VERACODE_DAST_EXIT_CODE=$VDAST_EXIT_CODE" >> $GITHUB_ENV
+
     - name: Write scan run metadata
       if: ${{ inputs.attest == 'true' }}
       shell: bash
@@ -896,6 +1010,8 @@ runs:
           rl-results.json
           rl-results.sarif
           zap-report.json
+          veracode-dast-run.json
+          veracode-dast-results.json
           run-metadata.json
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
@@ -932,6 +1048,10 @@ runs:
         fi
         if [ "${ZAP_SCAN_EXIT_CODE:-0}" != "0" ]; then
           echo "::error::ZAP DAST scan failed (exit code: $ZAP_SCAN_EXIT_CODE)"
+          FAILED=1
+        fi
+        if [ "${VERACODE_DAST_EXIT_CODE:-0}" != "0" ]; then
+          echo "::error::Veracode DAST scan failed (exit code: $VERACODE_DAST_EXIT_CODE)"
           FAILED=1
         fi
         exit $FAILED
