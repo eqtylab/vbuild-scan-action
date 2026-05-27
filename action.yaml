@@ -933,18 +933,19 @@ runs:
           '{webhook: $webhook, analysis_run_id: $run_id, mode: $mode, started_at: $started, exit_code: ($exit_code | tonumber)}' \
           > scan-results/veracode-dast-run.json
 
-        # If we waited and have a run-id, pull both JSON (machine-parseable) and JUnit (CI-friendly) reports
+        # If we waited and have a run-id, pull both JSON (machine-parseable) and JUnit (CI-friendly) reports.
+        # The CLI auto-appends the format extension to --output, so pass the basename without extension.
         if [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -n "$RUN_ID" ]; then
           veracode dynamic results \
             --webhook "$WEBHOOK" \
             --analysis-run-id "$RUN_ID" \
             --format json \
-            --output scan-results/veracode-dast-results.json || echo "::warning::Failed to download Veracode DAST JSON results for run $RUN_ID"
+            --output scan-results/veracode-dast-results || echo "::warning::Failed to download Veracode DAST JSON results for run $RUN_ID"
           veracode dynamic results \
             --webhook "$WEBHOOK" \
             --analysis-run-id "$RUN_ID" \
             --format junit \
-            --output scan-results/veracode-dast-results.xml || echo "::warning::Failed to download Veracode DAST JUnit results for run $RUN_ID"
+            --output scan-results/veracode-dast-results || echo "::warning::Failed to download Veracode DAST JUnit results for run $RUN_ID"
         elif [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -z "$RUN_ID" ]; then
           echo "::warning::veracode-dast-wait=true but could not extract analysis-run-id from scan log; results not downloaded"
         fi
