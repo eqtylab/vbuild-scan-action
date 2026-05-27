@@ -131,9 +131,9 @@ inputs:
     required: false
     default: ''
   veracode-dast-wait:
-    description: 'Wait for the Veracode DAST scan to complete and embed results. Default is background mode — kick off the scan and exit, since DAST scans take hours.'
+    description: 'Wait for the Veracode DAST scan to complete and embed results in the step summary and vbuild attestation. Set to false to fire-and-forget (only useful for full DAST analyses that take hours; DAST Essentials scans complete in minutes).'
     required: false
-    default: 'false'
+    default: 'true'
   veracode-dast-fail-on-severity:
     description: 'Comma-separated Veracode DAST severities that fail the build (used only when veracode-dast-wait=true). Allowed: very-high, high, medium, low, very-low, informational.'
     required: false
@@ -921,9 +921,9 @@ runs:
         fi
         set -e
 
-        # Extract analysis-run-id from CLI output (CLI prints a line containing the integer ID)
-        RUN_ID=$(grep -oE '[Aa]nalysis[ -]?run[ -]?(id|ID)?:?[[:space:]]*[0-9]+' "$SCAN_LOG" | grep -oE '[0-9]+$' | tail -1 || true)
-        [ -z "$RUN_ID" ] && RUN_ID=$(grep -oE '\b[0-9]{4,}\b' "$SCAN_LOG" | tail -1 || true)
+        # CLI prints lines like "Starting Dynamic Scan with analysis run ID: 18063"
+        # and "Scan complete: analysis run ID 18063". Match either.
+        RUN_ID=$(grep -oE 'analysis run ID:?[[:space:]]+[0-9]+' "$SCAN_LOG" | grep -oE '[0-9]+' | tail -1 || true)
 
         jq -n \
           --arg webhook "$WEBHOOK" \
@@ -934,13 +934,20 @@ runs:
           '{webhook: $webhook, analysis_run_id: $run_id, mode: $mode, started_at: $started, exit_code: ($exit_code | tonumber)}' \
           > scan-results/veracode-dast-run.json
 
-        # If we waited and have a run-id, also pull JSON findings
+        # If we waited and have a run-id, pull both JSON (machine-parseable) and JUnit (CI-friendly) reports
         if [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -n "$RUN_ID" ]; then
           veracode dynamic results \
             --webhook "$WEBHOOK" \
             --analysis-run-id "$RUN_ID" \
             --format json \
-            --output scan-results/veracode-dast-results.json 2>/dev/null || true
+            --output scan-results/veracode-dast-results.json || echo "::warning::Failed to download Veracode DAST JSON results for run $RUN_ID"
+          veracode dynamic results \
+            --webhook "$WEBHOOK" \
+            --analysis-run-id "$RUN_ID" \
+            --format junit \
+            --output scan-results/veracode-dast-results.xml || echo "::warning::Failed to download Veracode DAST JUnit results for run $RUN_ID"
+        elif [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -z "$RUN_ID" ]; then
+          echo "::warning::veracode-dast-wait=true but could not extract analysis-run-id from scan log; results not downloaded"
         fi
 
         # Summary
@@ -954,16 +961,25 @@ runs:
         fi
 
         if [ -f scan-results/veracode-dast-results.json ]; then
-          # Count findings by severity. DAST JSON shape is documented loosely; tolerate missing fields.
-          TOTAL=$(jq '[.. | objects | select(has("severity")) | .severity] | length' scan-results/veracode-dast-results.json 2>/dev/null || echo "?")
+          # DAST JSON shape isn't strictly schema'd. Walk every object that looks like a finding (has a severity field).
+          TOTAL=$(jq '[.. | objects | select(has("severity"))] | length' scan-results/veracode-dast-results.json 2>/dev/null || echo "?")
           echo "**Findings**: ${TOTAL}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "<details><summary>Veracode DAST results</summary>" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```json' >> $GITHUB_STEP_SUMMARY
-          jq '.' scan-results/veracode-dast-results.json | head -200 >> $GITHUB_STEP_SUMMARY 2>/dev/null
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "</details>" >> $GITHUB_STEP_SUMMARY
+
+          if [ "$TOTAL" != "0" ] && [ "$TOTAL" != "?" ]; then
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Severity | Count |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '[.. | objects | select(has("severity")) | .severity | tostring] | group_by(.) | map({sev: .[0], count: length}) | sort_by(.sev) | reverse[] | "| \(.sev) | \(.count) |"' \
+              scan-results/veracode-dast-results.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
+
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "<details><summary>Veracode DAST findings</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo '```json' >> $GITHUB_STEP_SUMMARY
+            jq '[.. | objects | select(has("severity"))]' scan-results/veracode-dast-results.json 2>/dev/null | head -500 >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
+          fi
         else
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Findings not embedded in this run (background mode). View at https://web.analysiscenter.veracode.com/." >> $GITHUB_STEP_SUMMARY
@@ -1012,6 +1028,7 @@ runs:
           zap-report.json
           veracode-dast-run.json
           veracode-dast-results.json
+          veracode-dast-results.xml
           run-metadata.json
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
