@@ -921,9 +921,8 @@ runs:
         fi
         set -e
 
-        # CLI prints lines like "Starting Dynamic Scan with analysis run ID: 18063"
-        # and "Scan complete: analysis run ID 18063". Match either.
-        RUN_ID=$(grep -oE 'analysis run ID:?[[:space:]]+[0-9]+' "$SCAN_LOG" | grep -oE '[0-9]+' | tail -1 || true)
+        # CLI prints lines like "Analysis run completed: analysis run id 507959" — match case-insensitively.
+        RUN_ID=$(grep -oiE 'analysis run id:?[[:space:]]+[0-9]+' "$SCAN_LOG" | grep -oE '[0-9]+' | tail -1 || true)
 
         jq -n \
           --arg webhook "$WEBHOOK" \
@@ -961,23 +960,34 @@ runs:
         fi
 
         if [ -f scan-results/veracode-dast-results.json ]; then
-          # DAST JSON shape isn't strictly schema'd. Walk every object that looks like a finding (has a severity field).
-          TOTAL=$(jq '[.. | objects | select(has("severity"))] | length' scan-results/veracode-dast-results.json 2>/dev/null || echo "?")
+          # Schema: { total_count, findings: { <type>: [ {id, service_type, finding_description_slug, information, max_cvss, ...} ] }, descriptions: [...] }
+          TOTAL=$(jq '.total_count // ([.findings[]?[]?] | length)' scan-results/veracode-dast-results.json 2>/dev/null || echo "?")
           echo "**Findings**: ${TOTAL}" >> $GITHUB_STEP_SUMMARY
 
           if [ "$TOTAL" != "0" ] && [ "$TOTAL" != "?" ]; then
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "| Severity | Count |" >> $GITHUB_STEP_SUMMARY
+            echo "| Severity (CVSS) | Count |" >> $GITHUB_STEP_SUMMARY
             echo "|---|---|" >> $GITHUB_STEP_SUMMARY
-            jq -r '[.. | objects | select(has("severity")) | .severity | tostring] | group_by(.) | map({sev: .[0], count: length}) | sort_by(.sev) | reverse[] | "| \(.sev) | \(.count) |"' \
-              scan-results/veracode-dast-results.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
+            jq -r '
+              [.findings[]?[]? | (.max_cvss // 0) as $c |
+                if $c >= 9 then "Critical (≥9.0)"
+                elif $c >= 7 then "High (7.0–8.9)"
+                elif $c >= 4 then "Medium (4.0–6.9)"
+                elif $c > 0 then "Low (<4.0)"
+                else "Informational" end]
+              | group_by(.) | map({sev: .[0], count: length})
+              | sort_by(.sev)[] | "| \(.sev) | \(.count) |"
+            ' scan-results/veracode-dast-results.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
 
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "<details><summary>Veracode DAST findings</summary>" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo '```json' >> $GITHUB_STEP_SUMMARY
-            jq '[.. | objects | select(has("severity"))]' scan-results/veracode-dast-results.json 2>/dev/null | head -500 >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
+            echo "| Type | Slug | CVSS | Information |" >> $GITHUB_STEP_SUMMARY
+            echo "|---|---|---|---|" >> $GITHUB_STEP_SUMMARY
+            jq -r '
+              .findings[]?[]? |
+              "| \(.service_type // "?") | \(.finding_description_slug // "") | \(.max_cvss // 0) | \((.information // "") | gsub("\\|"; "\\|") | .[:160]) |"
+            ' scan-results/veracode-dast-results.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           fi
         else
