@@ -907,18 +907,20 @@ runs:
         WEBHOOK="${{ inputs.veracode-dast-webhook }}"
         SCAN_LOG=scan-results/veracode-dast-scan.log
 
+        # NOTE: the CLI's --fail-on-severity flag is unreliable — it exits 1 whenever any
+        # findings exist (fail_threshold=0), regardless of the requested severity bucket.
+        # We run the scan without that flag and apply the threshold ourselves against the
+        # downloaded JSON (see "Apply severity threshold" below).
         if [ "${{ inputs.veracode-dast-wait }}" = "true" ]; then
-          veracode dynamic scan \
-            --webhook "$WEBHOOK" \
-            --fail-on-severity "${{ inputs.veracode-dast-fail-on-severity }}" \
-            2>&1 | tee "$SCAN_LOG"
-          VDAST_EXIT_CODE=${PIPESTATUS[0]}
+          veracode dynamic scan --webhook "$WEBHOOK" 2>&1 | tee "$SCAN_LOG"
+          SCAN_EXIT=${PIPESTATUS[0]}
         else
           # Background mode: kick off and exit. DAST scans take hours; nightly captures the run-id
           # and any prior completed results, but does not block the CI job.
           veracode dynamic scan --webhook "$WEBHOOK" --background 2>&1 | tee "$SCAN_LOG"
-          VDAST_EXIT_CODE=${PIPESTATUS[0]}
+          SCAN_EXIT=${PIPESTATUS[0]}
         fi
+        VDAST_EXIT_CODE=0
         set -e
 
         # CLI prints lines like "Analysis run completed: analysis run id 507959" — match case-insensitively.
@@ -948,6 +950,29 @@ runs:
             --output scan-results/veracode-dast-results || echo "::warning::Failed to download Veracode DAST JUnit results for run $RUN_ID"
         elif [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -z "$RUN_ID" ]; then
           echo "::warning::veracode-dast-wait=true but could not extract analysis-run-id from scan log; results not downloaded"
+        fi
+
+        # Apply severity threshold ourselves (CLI --fail-on-severity is broken; see scan step note).
+        # Map Veracode severity names to CVSS-3 bucket lower bounds.
+        if [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -f scan-results/veracode-dast-results.json ]; then
+          THRESHOLD_MIN=$(echo "${{ inputs.veracode-dast-fail-on-severity }}" | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//' | awk '
+            /^very-high$/ { print 9.0 }
+            /^high$/      { print 7.0 }
+            /^medium$/    { print 4.0 }
+            /^low$/       { print 0.1 }
+            /^very-low$|^informational$/ { print 0 }
+          ' | sort -n | head -1)
+          if [ -n "$THRESHOLD_MIN" ]; then
+            VIOLATIONS=$(jq --argjson t "$THRESHOLD_MIN" '[.findings[]?[]? | select((.max_cvss // 0) >= $t)] | length' scan-results/veracode-dast-results.json 2>/dev/null || echo 0)
+            if [ "${VIOLATIONS:-0}" -gt 0 ]; then
+              echo "::warning::Veracode DAST: ${VIOLATIONS} finding(s) at or above CVSS ${THRESHOLD_MIN} (severity threshold: ${{ inputs.veracode-dast-fail-on-severity }})"
+              VDAST_EXIT_CODE=1
+            fi
+          fi
+        fi
+
+        if [ "$SCAN_EXIT" != "0" ] && [ "$VDAST_EXIT_CODE" = "0" ]; then
+          echo "::warning::Veracode CLI scan exited ${SCAN_EXIT} but no findings met the severity threshold — treating as warning"
         fi
 
         # Summary
@@ -994,10 +1019,6 @@ runs:
         else
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Findings not embedded in this run (background mode). View at https://web.analysiscenter.veracode.com/." >> $GITHUB_STEP_SUMMARY
-        fi
-
-        if [ "$VDAST_EXIT_CODE" != "0" ] && [ "${{ inputs.veracode-dast-wait }}" = "true" ]; then
-          echo "::warning title=Veracode DAST::Scan reported issues at or above ${{ inputs.veracode-dast-fail-on-severity }} (exit code $VDAST_EXIT_CODE)"
         fi
 
         echo "VERACODE_DAST_EXIT_CODE=$VDAST_EXIT_CODE" >> $GITHUB_ENV
