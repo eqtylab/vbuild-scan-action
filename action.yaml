@@ -1043,7 +1043,7 @@ runs:
 
     - name: VBuild Provenance Attestation
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@679ceb9
+      uses: eqtylab/vbuild-action@679ceb9819739e34f3a932d5ead4687d34c099fe
       with:
         output: 'scan-results/'
         embedded-output-blobs: |
