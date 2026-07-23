@@ -228,7 +228,6 @@ runs:
           [ -n "${{ inputs.ignored-licenses }}" ] && IGNORED_FLAGS="--ignored-licenses ${{ inputs.ignored-licenses }}"
           $SCAN_CMD --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 $SKIP_DIRS_FLAGS $SCAN_TARGET 2>&1 | tee scan-results/license-scan-output.txt
           LICENSE_EXIT_CODE=${PIPESTATUS[0]}
-          [ $LICENSE_EXIT_CODE -ne 0 ] && SCAN_EXIT_CODE=$LICENSE_EXIT_CODE
         fi
 
         # Clean up vendored sources
@@ -282,8 +281,9 @@ runs:
           echo "</details>" >> $GITHUB_STEP_SUMMARY
         fi
 
-        # Pass exit code to final step via env so SARIF upload and attestation always run
+        # Pass exit codes to final step via env so SARIF upload and attestation always run
         echo "TRIVY_SCAN_EXIT_CODE=$SCAN_EXIT_CODE" >> $GITHUB_ENV
+        echo "TRIVY_LICENSE_EXIT_CODE=${LICENSE_EXIT_CODE:-0}" >> $GITHUB_ENV
 
     - name: Misconfiguration scan
       if: ${{ inputs.misconfig == 'true' && inputs.image == '' }}
@@ -1080,7 +1080,11 @@ runs:
       run: |
         FAILED=0
         if [ "${TRIVY_SCAN_EXIT_CODE:-0}" != "0" ]; then
-          echo "::error::Trivy scan failed (exit code: $TRIVY_SCAN_EXIT_CODE)"
+          echo "::error::Trivy vulnerability scan failed (exit code: $TRIVY_SCAN_EXIT_CODE)"
+          FAILED=1
+        fi
+        if [ "${TRIVY_LICENSE_EXIT_CODE:-0}" != "0" ]; then
+          echo "::error::Trivy license scan failed (exit code: $TRIVY_LICENSE_EXIT_CODE)"
           FAILED=1
         fi
         if [ "${MISCONFIG_SCAN_EXIT_CODE:-0}" != "0" ]; then
