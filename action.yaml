@@ -63,7 +63,7 @@ inputs:
     required: false
     default: 'false'
   veracode-severity:
-    description: 'Comma-separated Veracode severity levels that fail the build. Pipeline scans: "Very High, High, Medium, Low, Very Low". Container scans: "Critical, High, Medium". Note: "Very High" is broken due to a quoting bug in the Veracode pipeline scan action.'
+    description: "Comma-separated Veracode severity levels that fail the build. Pipeline scans: 'Very High, High, Medium, Low, Very Low'. Container scans: 'Critical, High, Medium'. Note: the pipeline scan action interpolates this into a shell command, so a value containing a space must carry inner single quotes to survive word splitting, e.g. \"'Very High,High'\". The Critical,High default is a container severity set that pipeline scans reject."
     required: false
     default: 'Critical,High'
   veracode-baseline:
