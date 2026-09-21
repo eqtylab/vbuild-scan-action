@@ -54,6 +54,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `exclude-dirs` | Space-separated directories to exclude from Veracode and ReversingLabs source zips | `''` |
 | `veracode` | Enable Veracode scanning (pipeline scan for source, container scan for images) | `false` |
 | `veracode-severity` | Severities that fail the build. Pipeline: `Very High, High, Medium, Low, Very Low`. Container: `Critical, High, Medium`. | `Critical,High` |
+| `veracode-baseline` | Path to a pipeline scan results file whose findings are treated as known. Matching flaws are filtered out and only additional flaws fail the build. | `''` |
 | `veracode-api-id` | Veracode API ID | `''` |
 | `veracode-api-key` | Veracode API Key | `''` |
 | `rl-scanner` | Enable ReversingLabs Spectra scanning | `false` |

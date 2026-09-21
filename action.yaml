@@ -66,6 +66,10 @@ inputs:
     description: 'Comma-separated Veracode severity levels that fail the build. Pipeline scans: "Very High, High, Medium, Low, Very Low". Container scans: "Critical, High, Medium". Note: "Very High" is broken due to a quoting bug in the Veracode pipeline scan action.'
     required: false
     default: 'Critical,High'
+  veracode-baseline:
+    description: 'Path to a Veracode pipeline scan results file whose findings are treated as known. Matching flaws are filtered out and only additional flaws fail the build.'
+    required: false
+    default: ''
   veracode-api-id:
     description: 'Veracode API ID'
     required: false
@@ -359,6 +363,7 @@ runs:
         file: veracode-upload.zip
         fail_build: 'true'
         fail_on_severity: ${{ inputs.veracode-severity }}
+        baseline_file: ${{ inputs.veracode-baseline }}
       continue-on-error: true
 
     - name: Collect Veracode pipeline scan results
