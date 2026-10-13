@@ -122,6 +122,10 @@ inputs:
     description: 'OWASP ZAP version to install'
     required: false
     default: '2.16.1'
+  zap-fail-on-risk:
+    description: 'Lowest ZAP alert risk that fails the build and the attested ZAP result: high (the default), medium, low or informational. Empty reports alerts without failing on them.'
+    required: false
+    default: 'high'
   zap-spider-max-duration:
     description: 'Spider max duration in minutes for the ZAP baseline scan'
     required: false
@@ -153,6 +157,38 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Initialize VBuild provenance
+      id: vbuild
+      if: ${{ inputs.attest == 'true' }}
+      uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+      with:
+        output: 'scan-results/'
+        embedded-output-blobs: |
+          trivy-results.json
+          scan-credentials-status.json
+          trivy-results.sarif
+          security-scan-output.txt
+          license-scan-output.txt
+          trivy-license-results.json
+          trivy-misconfig-results.json
+          trivy-misconfig-results.sarif
+          trivy-misconfig-output.txt
+          veracode-pipeline-results.json
+          veracode-pipeline-filtered-results.json
+          veracode-results.sarif
+          veracode-container-results.json
+          rl-results.json
+          rl-results.sarif
+          zap-report.json
+          veracode-dast-run.json
+          veracode-dast-results.json
+          veracode-dast-results.xml
+          run-metadata.json
+        signer: ${{ inputs.signer }}
+        artifact-name: ${{ inputs.artifact-name }}
+        slsa-provenance: true
+        sigstore: true
+
     - name: Install scan dependencies
       shell: bash
       run: |
@@ -164,60 +200,159 @@ runs:
           sudo apt-get update -qq && sudo apt-get install -y -qq $DEPS > /dev/null
         fi
 
-    - name: Export registry credentials for downstream tools
-      if: ${{ inputs.registry-username != '' && inputs.registry-password != '' }}
-      shell: bash
-      run: |
-        # Trivy reads TRIVY_USERNAME/TRIVY_PASSWORD natively for private registries.
-        # Only set if not already provided as env vars so consumers can still override per-step.
-        [ -z "$TRIVY_USERNAME" ] && echo "TRIVY_USERNAME=${{ inputs.registry-username }}" >> $GITHUB_ENV
-        [ -z "$TRIVY_PASSWORD" ] && echo "TRIVY_PASSWORD=${{ inputs.registry-password }}" >> $GITHUB_ENV
-
     - name: Install Trivy
       if: ${{ inputs.install-trivy == 'true' }}
       shell: bash
+      env:
+        VERSION: ${{ inputs.trivy-version }}
       run: |
         if ! command -v trivy &> /dev/null; then
-          wget -q "https://github.com/aquasecurity/trivy/releases/download/v${{ inputs.trivy-version }}/trivy_${{ inputs.trivy-version }}_Linux-64bit.deb"
-          sudo dpkg -i "trivy_${{ inputs.trivy-version }}_Linux-64bit.deb"
-          rm "trivy_${{ inputs.trivy-version }}_Linux-64bit.deb"
+          wget -q "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/trivy_${VERSION}_Linux-64bit.deb"
+          sudo dpkg -i "trivy_${VERSION}_Linux-64bit.deb"
+          rm "trivy_${VERSION}_Linux-64bit.deb"
         fi
 
     - name: Create output directory
       shell: bash
       run: mkdir -p scan-results
 
-    - name: Run scan
+    - name: Resolve image identity
+      id: image
+      if: ${{ inputs.image != '' && inputs.attest == 'true' }}
+      # Never block the scans; an unresolved image only withholds credentials.
+      continue-on-error: true
       shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        REG_USER_INPUT: ${{ inputs.registry-username }}
+        REG_PASS_INPUT: ${{ inputs.registry-password }}
+      run: |
+        # Attested scanners must all evaluate the same image, so resolve the
+        # input once and give every scanner the immutable reference.
+        REG_USER="${REG_USER_INPUT:-$TRIVY_USERNAME}"
+        REG_PASS="${REG_PASS_INPUT:-$TRIVY_PASSWORD}"
+        NAME="${IMAGE%@*}"
+        case "${NAME##*/}" in *:*) NAME="${NAME%:*}" ;; esac
+        DIGEST=""
+        CONFIG_DIGEST=""
+        HAS_DOCKER=false
+        if command -v docker &> /dev/null && docker info &> /dev/null; then
+          HAS_DOCKER=true
+        fi
+        if [[ "$IMAGE" =~ @(sha256:[0-9a-fA-F]{64})$ ]]; then
+          DIGEST="${BASH_REMATCH[1],,}"
+        elif [ "$HAS_DOCKER" = true ] && docker image inspect "$IMAGE" &> /dev/null; then
+          # Local image: prefer its registry digest; a never-pushed build is
+          # identified by its config digest and re-checked after scanning.
+          DIGEST=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" | awk -F@ -v name="$NAME" '$1 == name { print $2; exit }')
+          [ -z "$DIGEST" ] && CONFIG_DIGEST=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+        else
+          if [ "$HAS_DOCKER" = true ]; then
+            if [ -n "$REG_USER" ] && [ -n "$REG_PASS" ]; then
+              echo "$REG_PASS" | docker login "$(echo "$IMAGE" | cut -d/ -f1)" -u "$REG_USER" --password-stdin > /dev/null || echo "::warning::docker login failed"
+            fi
+            DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' 2> /dev/null | jq -r '.digest // empty' || true)
+          fi
+          if [ -z "$DIGEST" ] && command -v skopeo &> /dev/null; then
+            CREDS=()
+            [ -n "$REG_USER" ] && [ -n "$REG_PASS" ] && CREDS=(--creds "$REG_USER:$REG_PASS")
+            MANIFEST="$RUNNER_TEMP/image-manifest.json"
+            if skopeo inspect --raw "${CREDS[@]}" "docker://$IMAGE" > "$MANIFEST"; then
+              DIGEST="sha256:$(sha256sum "$MANIFEST" | cut -d' ' -f1)"
+            fi
+            rm -f "$MANIFEST"
+          fi
+          if [ -z "$DIGEST" ] && command -v crane &> /dev/null; then
+            DIGEST=$(crane digest "$IMAGE" || true)
+          fi
+        fi
+        REF="$IMAGE"
+        if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          REF="$NAME@$DIGEST"
+        elif [ -n "$CONFIG_DIGEST" ]; then
+          DIGEST=""
+        else
+          DIGEST=""
+          echo "::error title=Image identity unresolved::Could not resolve ${IMAGE} to a digest (needs docker, skopeo or crane with registry access); image scans will not be attested"
+        fi
+        echo "Scanning ${REF}${CONFIG_DIGEST:+ (local image ${CONFIG_DIGEST})}"
+        {
+          echo "ref=$REF"
+          echo "digest=$DIGEST"
+          echo "config-digest=$CONFIG_DIGEST"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Run scan
+      id: trivy-scan
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REF: ${{ steps.image.outputs.ref || inputs.image }}
+        VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
+        EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
+        SARIF: ${{ inputs.sarif }}
+        ATTEST: ${{ inputs.attest }}
+        VULN_SEVERITY: ${{ inputs.trivy-severity }}
+        CARGO_VENDOR: ${{ inputs.cargo-vendor }}
+        LICENSE_SCANNING: ${{ inputs.license-scanning }}
+        LICENSE_SEVERITY: ${{ inputs.license-severity }}
+        IGNORED_LICENSES: ${{ inputs.ignored-licenses }}
+        REG_USER_INPUT: ${{ inputs.registry-username }}
+        REG_PASS_INPUT: ${{ inputs.registry-password }}
       run: |
         set +e
 
+        # Identify the tree Trivy reads, before anything below writes to it.
+        TREE_CID=""
+        if [ -n "$VBUILD_CLI" ] && [ -z "$IMAGE" ]; then
+          TREE_CID=$(bash "$GITHUB_ACTION_PATH/scripts/scanned-tree-cid.sh" "$VBUILD_CLI") || TREE_CID=""
+        fi
+        echo "tree-cid=$TREE_CID" >> "$GITHUB_OUTPUT"
+
+        # Trivy reads TRIVY_USERNAME/TRIVY_PASSWORD natively for private registries.
+        # Variables already set by the caller take precedence over the inputs.
+        if [ -n "$REG_USER_INPUT" ] && [ -n "$REG_PASS_INPUT" ]; then
+          export TRIVY_USERNAME="${TRIVY_USERNAME:-$REG_USER_INPUT}"
+          export TRIVY_PASSWORD="${TRIVY_PASSWORD:-$REG_PASS_INPUT}"
+        fi
+
         # Determine scan target and command
-        if [ -n "${{ inputs.image }}" ]; then
-          SCAN_TARGET="${{ inputs.image }}"
+        if [ -n "$IMAGE" ]; then
+          SCAN_TARGET="$IMAGE_REF"
           SCAN_CMD="trivy image"
         else
           SCAN_TARGET="."
           SCAN_CMD="trivy fs"
         fi
 
-        # Build --skip-dirs flags from exclude-dirs input
-        SKIP_DIRS_FLAGS=""
-        for dir in ${{ inputs.exclude-dirs }}; do
-          SKIP_DIRS_FLAGS="$SKIP_DIRS_FLAGS --skip-dirs $dir"
+        # Build --skip-dirs flags from exclude-dirs input (space-separated)
+        SKIP_DIRS_FLAGS=()
+        read -r -d '' -a EXCLUDED <<< "$EXCLUDE_DIRS" || true
+        for dir in "${EXCLUDED[@]}"; do
+          SKIP_DIRS_FLAGS+=(--skip-dirs "$dir")
         done
 
         # SARIF report (if requested)
-        if [ "${{ inputs.sarif }}" = "true" ]; then
-          $SCAN_CMD --format sarif --output scan-results/trivy-results.sarif $SKIP_DIRS_FLAGS $SCAN_TARGET
+        if [ "$SARIF" = "true" ]; then
+          $SCAN_CMD --format sarif --output scan-results/trivy-results.sarif "${SKIP_DIRS_FLAGS[@]}" "$SCAN_TARGET"
         fi
 
         # Vulnerability scan (runs before vendor so only repo sources are scanned, not dependency sources)
-        $SCAN_CMD --scanners vuln --severity ${{ inputs.trivy-severity }} --exit-code 1 $SKIP_DIRS_FLAGS $SCAN_TARGET 2>&1 | tee scan-results/security-scan-output.txt
+        # Structured reports must come from this run: Trivy exits 1 for findings and
+        # for errors, and only the JSON report tells them apart.
+        rm -f scan-results/trivy-results.json scan-results/trivy-license-results.json
+        REPORT_ARGS=()
+        if [ "$ATTEST" = "true" ]; then
+          REPORT_ARGS=(--format json --output scan-results/trivy-results.json)
+        fi
+        $SCAN_CMD --scanners vuln --severity "$VULN_SEVERITY" --exit-code 1 "${REPORT_ARGS[@]}" "${SKIP_DIRS_FLAGS[@]}" "$SCAN_TARGET" 2>&1 | tee scan-results/security-scan-output.txt
         SCAN_EXIT_CODE=${PIPESTATUS[0]}
+        if [ -s scan-results/trivy-results.json ]; then
+          trivy convert --format table scan-results/trivy-results.json >> scan-results/security-scan-output.txt 2>&1
+        fi
 
         # Vendor Rust sources for license scanning (filesystem only — not applicable for image scans)
-        if [ "${{ inputs.cargo-vendor }}" = "true" ] && [ -z "${{ inputs.image }}" ]; then
+        if [ "$CARGO_VENDOR" = "true" ] && [ -z "$IMAGE" ]; then
           if ! command -v cargo &> /dev/null; then
             echo "::warning title=cargo not found::cargo-vendor is enabled but cargo is not in PATH — skipping Rust source vendoring"
           else
@@ -227,11 +362,18 @@ runs:
 
         # License scan (if enabled, runs separately with its own severity config)
         # --license-full enables reading actual LICENSE file content (needed for vendored Rust sources)
-        if [ "${{ inputs.license-scanning }}" = "true" ]; then
-          IGNORED_FLAGS=""
-          [ -n "${{ inputs.ignored-licenses }}" ] && IGNORED_FLAGS="--ignored-licenses ${{ inputs.ignored-licenses }}"
-          $SCAN_CMD --scanners license --license-full --severity ${{ inputs.license-severity }} $IGNORED_FLAGS --exit-code 1 $SKIP_DIRS_FLAGS $SCAN_TARGET 2>&1 | tee scan-results/license-scan-output.txt
+        if [ "$LICENSE_SCANNING" = "true" ]; then
+          IGNORED_FLAGS=()
+          [ -n "$IGNORED_LICENSES" ] && IGNORED_FLAGS=(--ignored-licenses "$IGNORED_LICENSES")
+          LICENSE_REPORT_ARGS=()
+          if [ "$ATTEST" = "true" ]; then
+            LICENSE_REPORT_ARGS=(--format json --output scan-results/trivy-license-results.json)
+          fi
+          $SCAN_CMD --scanners license --license-full --severity "$LICENSE_SEVERITY" "${IGNORED_FLAGS[@]}" --exit-code 1 "${LICENSE_REPORT_ARGS[@]}" "${SKIP_DIRS_FLAGS[@]}" "$SCAN_TARGET" 2>&1 | tee scan-results/license-scan-output.txt
           LICENSE_EXIT_CODE=${PIPESTATUS[0]}
+          if [ -s scan-results/trivy-license-results.json ]; then
+            trivy convert --format table scan-results/trivy-license-results.json >> scan-results/license-scan-output.txt 2>&1
+          fi
         fi
 
         # Clean up vendored sources
@@ -242,12 +384,12 @@ runs:
         # Step summary
         echo "## Code Scan Results" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
-        if [ -n "${{ inputs.image }}" ]; then
-          echo "**Scan target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
+        if [ -n "$IMAGE" ]; then
+          echo "**Scan target**: \`${IMAGE_REF}\`" >> $GITHUB_STEP_SUMMARY
         fi
-        echo "**Severity filter**: \`${{ inputs.trivy-severity }}\`" >> $GITHUB_STEP_SUMMARY
+        echo "**Severity filter**: \`${VULN_SEVERITY}\`" >> $GITHUB_STEP_SUMMARY
 
-        if [ "${{ inputs.sarif }}" = "true" ]; then
+        if [ "$SARIF" = "true" ]; then
           echo "**SARIF report**: available in workflow artifacts" >> $GITHUB_STEP_SUMMARY
         fi
 
@@ -255,9 +397,9 @@ runs:
 
         if [ $SCAN_EXIT_CODE -ne 0 ]; then
           echo "**Vulnerabilities detected!**" >> $GITHUB_STEP_SUMMARY
-          echo "::warning title=Security Vulnerabilities Found::${{ inputs.trivy-severity }} vulnerabilities detected. Check the Summary tab for details."
+          echo "::warning title=Security Vulnerabilities Found::${VULN_SEVERITY} vulnerabilities detected. Check the Summary tab for details."
         else
-          echo "**No ${{ inputs.trivy-severity }} vulnerabilities found**" >> $GITHUB_STEP_SUMMARY
+          echo "**No ${VULN_SEVERITY} vulnerabilities found**" >> $GITHUB_STEP_SUMMARY
         fi
 
         echo "" >> $GITHUB_STEP_SUMMARY
@@ -268,7 +410,7 @@ runs:
         echo '```' >> $GITHUB_STEP_SUMMARY
         echo "</details>" >> $GITHUB_STEP_SUMMARY
 
-        if [ "${{ inputs.license-scanning }}" = "true" ] && [ -f scan-results/license-scan-output.txt ]; then
+        if [ "$LICENSE_SCANNING" = "true" ] && [ -f scan-results/license-scan-output.txt ]; then
           echo "" >> $GITHUB_STEP_SUMMARY
           if [ ${LICENSE_EXIT_CODE:-0} -ne 0 ]; then
             echo "**License violations detected!**" >> $GITHUB_STEP_SUMMARY
@@ -290,31 +432,54 @@ runs:
         echo "TRIVY_LICENSE_EXIT_CODE=${LICENSE_EXIT_CODE:-0}" >> $GITHUB_ENV
 
     - name: Misconfiguration scan
+      id: trivy-misconfig
       if: ${{ inputs.misconfig == 'true' && inputs.image == '' }}
       shell: bash
+      env:
+        VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
+        EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
+        SARIF: ${{ inputs.sarif }}
+        ATTEST: ${{ inputs.attest }}
+        MISCONFIG_SEVERITY: ${{ inputs.trivy-severity }}
       run: |
         set +e
 
-        # Build --skip-dirs flags from exclude-dirs input
-        SKIP_DIRS_FLAGS=""
-        for dir in ${{ inputs.exclude-dirs }}; do
-          SKIP_DIRS_FLAGS="$SKIP_DIRS_FLAGS --skip-dirs $dir"
+        # Identify the tree Trivy reads, before anything below writes to it.
+        TREE_CID=""
+        if [ -n "$VBUILD_CLI" ]; then
+          TREE_CID=$(bash "$GITHUB_ACTION_PATH/scripts/scanned-tree-cid.sh" "$VBUILD_CLI") || TREE_CID=""
+        fi
+        echo "tree-cid=$TREE_CID" >> "$GITHUB_OUTPUT"
+
+        # Build --skip-dirs flags from exclude-dirs input (space-separated)
+        SKIP_DIRS_FLAGS=()
+        read -r -d '' -a EXCLUDED <<< "$EXCLUDE_DIRS" || true
+        for dir in "${EXCLUDED[@]}"; do
+          SKIP_DIRS_FLAGS+=(--skip-dirs "$dir")
         done
 
         # Use .trivyignore.yaml if it exists
-        IGNOREFILE_FLAG=""
+        IGNOREFILE_FLAG=()
         if [ -f .trivyignore.yaml ]; then
-          IGNOREFILE_FLAG="--ignorefile .trivyignore.yaml"
+          IGNOREFILE_FLAG=(--ignorefile .trivyignore.yaml)
         fi
 
         # SARIF report (if requested)
-        if [ "${{ inputs.sarif }}" = "true" ]; then
-          trivy config --format sarif --output scan-results/trivy-misconfig-results.sarif $SKIP_DIRS_FLAGS $IGNOREFILE_FLAG .
+        if [ "$SARIF" = "true" ]; then
+          trivy config --format sarif --output scan-results/trivy-misconfig-results.sarif "${SKIP_DIRS_FLAGS[@]}" "${IGNOREFILE_FLAG[@]}" .
         fi
 
-        # Misconfiguration scan
-        trivy config --severity ${{ inputs.trivy-severity }} --exit-code 1 $SKIP_DIRS_FLAGS $IGNOREFILE_FLAG . 2>&1 | tee scan-results/trivy-misconfig-output.txt
+        # Misconfiguration scan (the JSON report, from this run only, backs the credential)
+        rm -f scan-results/trivy-misconfig-results.json
+        REPORT_ARGS=()
+        if [ "$ATTEST" = "true" ]; then
+          REPORT_ARGS=(--format json --output scan-results/trivy-misconfig-results.json)
+        fi
+        trivy config --severity "$MISCONFIG_SEVERITY" --exit-code 1 "${REPORT_ARGS[@]}" "${SKIP_DIRS_FLAGS[@]}" "${IGNOREFILE_FLAG[@]}" . 2>&1 | tee scan-results/trivy-misconfig-output.txt
         MISCONFIG_EXIT_CODE=${PIPESTATUS[0]}
+        if [ -s scan-results/trivy-misconfig-results.json ]; then
+          trivy convert --format table scan-results/trivy-misconfig-results.json >> scan-results/trivy-misconfig-output.txt 2>&1
+        fi
 
         set -e
 
@@ -322,13 +487,13 @@ runs:
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### Misconfiguration Scan" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
-        echo "**Severity filter**: \`${{ inputs.trivy-severity }}\`" >> $GITHUB_STEP_SUMMARY
+        echo "**Severity filter**: \`${MISCONFIG_SEVERITY}\`" >> $GITHUB_STEP_SUMMARY
 
         if [ $MISCONFIG_EXIT_CODE -ne 0 ]; then
           echo "**Misconfigurations detected!**" >> $GITHUB_STEP_SUMMARY
-          echo "::warning title=Misconfigurations Found::${{ inputs.trivy-severity }} misconfigurations detected. Check the Summary tab for details."
+          echo "::warning title=Misconfigurations Found::${MISCONFIG_SEVERITY} misconfigurations detected. Check the Summary tab for details."
         else
-          echo "**No ${{ inputs.trivy-severity }} misconfigurations found**" >> $GITHUB_STEP_SUMMARY
+          echo "**No ${MISCONFIG_SEVERITY} misconfigurations found**" >> $GITHUB_STEP_SUMMARY
         fi
 
         echo "" >> $GITHUB_STEP_SUMMARY
@@ -342,13 +507,37 @@ runs:
         # Pass exit code to final step
         echo "MISCONFIG_SCAN_EXIT_CODE=$MISCONFIG_EXIT_CODE" >> $GITHUB_ENV
 
+    - name: Veracode - Clear stale results
+      if: ${{ inputs.veracode == 'true' }}
+      shell: bash
+      env:
+        VERACODE_BASELINE: ${{ inputs.veracode-baseline }}
+      run: |
+        # The Veracode actions write fixed workspace paths; never collect a
+        # results file this run did not produce (the baseline is kept).
+        for f in results.json filtered_results.json results.txt; do
+          [ "$f" = "$VERACODE_BASELINE" ] || rm -f "$f"
+        done
+        rm -f scan-results/veracode-pipeline-results.json scan-results/veracode-pipeline-filtered-results.json scan-results/veracode-results.sarif scan-results/veracode-container-results.json
+
     - name: Veracode Pipeline Scan (source)
+      id: veracode-package
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
       shell: bash
+      env:
+        VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
+        EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
       run: |
+        # Identify the tree the upload is packaged from, before writing the zip.
+        TREE_CID=""
+        if [ -n "$VBUILD_CLI" ]; then
+          TREE_CID=$(bash "$GITHUB_ACTION_PATH/scripts/scanned-tree-cid.sh" "$VBUILD_CLI") || TREE_CID=""
+        fi
+        echo "tree-cid=$TREE_CID" >> "$GITHUB_OUTPUT"
         echo "Packaging source for Veracode pipeline scan..."
         EXCLUDE_ARGS=(-x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz")
-        for dir in ${{ inputs.exclude-dirs }}; do
+        read -r -d '' -a EXCLUDED <<< "$EXCLUDE_DIRS" || true
+        for dir in "${EXCLUDED[@]}"; do
           EXCLUDE_ARGS+=(-x "${dir}/*")
         done
         zip -r veracode-upload.zip . "${EXCLUDE_ARGS[@]}"
@@ -377,6 +566,10 @@ runs:
         elif [ -f filtered_results.json ]; then
           cp filtered_results.json scan-results/veracode-pipeline-results.json
         fi
+        # The filtered results (fail_on_severity and baseline applied) decide the attested result.
+        if [ -f filtered_results.json ]; then
+          cp filtered_results.json scan-results/veracode-pipeline-filtered-results.json
+        fi
 
     - name: Veracode Pipeline Scan - Convert to SARIF
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
@@ -397,7 +590,7 @@ runs:
         vkey: ${{ inputs.veracode-api-key }}
         command: scan
         type: image
-        source: ${{ inputs.image }}
+        source: ${{ steps.image.outputs.ref || inputs.image }}
         format: json
         fail_build: 'false'
       continue-on-error: true
@@ -406,38 +599,66 @@ runs:
       id: veracode-container
       if: ${{ inputs.veracode == 'true' && inputs.image != '' }}
       shell: bash
+      env:
+        SEVERITIES: ${{ inputs.veracode-severity }}
       run: |
-        if [ -f results.json ]; then
-          # Build jq filter from severity input
-          SEVERITIES="${{ inputs.veracode-severity }}"
-          JQ_FILTER=$(echo "$SEVERITIES" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | awk '{printf ".vulnerability.severity == \"%s\" or ", $0}' | sed 's/ or $//')
-          MATCH_COUNT=$(jq "[.vulnerabilities.matches[] | select($JQ_FILTER)] | length" results.json 2>/dev/null || echo "0")
-          if [ "$MATCH_COUNT" -gt 0 ]; then
-            echo "::error::Veracode container scan found $MATCH_COUNT findings at severity: $SEVERITIES"
-            exit 1
+        # VERACODE_CONTAINER_EXIT_CODE: 0 = no findings at the severities,
+        # 1 = findings, 2 = the results could not be evaluated (never a pass).
+        CHECK=2
+        REPORT=scan-results/veracode-container-results.json
+        JQ_FILTER=""
+        while IFS= read -r severity; do
+          severity=$(echo "$severity" | sed "s/^[ ']*//;s/[ ']*$//")
+          [ -z "$severity" ] && continue
+          severity="${severity,,}"
+          severity="${severity^}"
+          case "$severity" in
+            Critical|High|Medium|Low|Negligible|Unknown) JQ_FILTER="${JQ_FILTER:+$JQ_FILTER or }.vulnerability.severity == \"$severity\"" ;;
+            *) echo "::error::Unrecognised Veracode container severity '$severity' (allowed: Critical, High, Medium, Low, Negligible, Unknown)"; JQ_FILTER=""; break ;;
+          esac
+        done < <(echo "$SEVERITIES" | tr ',' '\n')
+        if [ ! -f results.json ]; then
+          echo "::error::Veracode container scan produced no results.json"
+        elif [ -z "$JQ_FILTER" ]; then
+          echo "::error::No usable Veracode container severities in '$SEVERITIES'"
+        else
+          mv results.json "$REPORT"
+          if MATCH_COUNT=$(jq "if (.vulnerabilities | type) == \"object\" and (.vulnerabilities | has(\"matches\")) then [(.vulnerabilities.matches // [])[] | select($JQ_FILTER)] | length else error(\"no vulnerabilities.matches\") end" "$REPORT"); then
+            if [ "$MATCH_COUNT" -gt 0 ]; then
+              echo "::error::Veracode container scan found $MATCH_COUNT findings at severity: $SEVERITIES"
+              CHECK=1
+            else
+              CHECK=0
+            fi
+          else
+            echo "::error::Could not evaluate Veracode container results"
           fi
         fi
+        echo "VERACODE_CONTAINER_EXIT_CODE=$CHECK" >> "$GITHUB_ENV"
+        [ "$CHECK" = 0 ]
       continue-on-error: true
 
     - name: Veracode scan summary
       if: ${{ inputs.veracode == 'true' }}
       shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REF: ${{ steps.image.outputs.ref || inputs.image }}
       run: |
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### Veracode Scan" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
 
-        if [ -n "${{ inputs.image }}" ]; then
+        if [ -n "$IMAGE" ]; then
           echo "**Scan type**: Container scan" >> $GITHUB_STEP_SUMMARY
-          echo "**Target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Target**: \`${IMAGE_REF}\`" >> $GITHUB_STEP_SUMMARY
 
-          # Parse container scan results if available
-          if [ -f results.json ]; then
-            cp results.json scan-results/veracode-container-results.json 2>/dev/null || true
-
+          # Parse container scan results if available (moved there by the severity check)
+          REPORT=scan-results/veracode-container-results.json
+          if [ -f "$REPORT" ]; then
             # Count by severity
-            HIGH_CRIT=$(jq '[.vulnerabilities.matches[] | select(.vulnerability.severity == "High" or .vulnerability.severity == "Critical")] | length' results.json 2>/dev/null || echo "0")
-            MEDIUM=$(jq '[.vulnerabilities.matches[] | select(.vulnerability.severity == "Medium")] | length' results.json 2>/dev/null || echo "0")
+            HIGH_CRIT=$(jq '[.vulnerabilities.matches[] | select(.vulnerability.severity == "High" or .vulnerability.severity == "Critical")] | length' "$REPORT" 2>/dev/null || echo "?")
+            MEDIUM=$(jq '[.vulnerabilities.matches[] | select(.vulnerability.severity == "Medium")] | length' "$REPORT" 2>/dev/null || echo "?")
             echo "**High/Critical**: ${HIGH_CRIT}" >> $GITHUB_STEP_SUMMARY
             echo "**Medium**: ${MEDIUM}" >> $GITHUB_STEP_SUMMARY
 
@@ -450,13 +671,14 @@ runs:
               echo '```' >> $GITHUB_STEP_SUMMARY
             else
               echo '```json' >> $GITHUB_STEP_SUMMARY
-              jq '.' results.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || cat results.json >> $GITHUB_STEP_SUMMARY
+              jq '.' "$REPORT" >> $GITHUB_STEP_SUMMARY 2>/dev/null || cat "$REPORT" >> $GITHUB_STEP_SUMMARY
               echo '```' >> $GITHUB_STEP_SUMMARY
             fi
             echo "</details>" >> $GITHUB_STEP_SUMMARY
           else
             echo "**Results**: No output file found" >> $GITHUB_STEP_SUMMARY
           fi
+          rm -f results.txt
         else
           echo "**Scan type**: Pipeline scan (SAST)" >> $GITHUB_STEP_SUMMARY
 
@@ -501,14 +723,17 @@ runs:
     - name: ReversingLabs - Install rl-secure
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
+      env:
+        RL_ENCODED_LICENSE: ${{ inputs.rl-encoded-license }}
+        RL_SITE_KEY: ${{ inputs.rl-site-key }}
       run: |
         sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-venv python3.12-venv > /dev/null 2>&1 || true
         python3 -m venv /tmp/rl-venv
         /tmp/rl-venv/bin/pip install rl-deploy
-        /tmp/rl-venv/bin/rl-deploy install "${{ github.workspace }}/rl-secure-install" \
-          --encoded-key="${{ inputs.rl-encoded-license }}" \
-          --site-key="${{ inputs.rl-site-key }}"
-        echo "RL_SECURE=${{ github.workspace }}/rl-secure-install/rl-secure" >> $GITHUB_ENV
+        /tmp/rl-venv/bin/rl-deploy install "$GITHUB_WORKSPACE/rl-secure-install" \
+          --encoded-key="$RL_ENCODED_LICENSE" \
+          --site-key="$RL_SITE_KEY"
+        echo "RL_SECURE=$GITHUB_WORKSPACE/rl-secure-install/rl-secure" >> $GITHUB_ENV
 
     - name: ReversingLabs - Install buildah (fallback when docker unavailable)
       if: ${{ inputs.rl-scanner == 'true' && inputs.image != '' }}
@@ -526,34 +751,47 @@ runs:
         sudo apt-get update -qq && sudo apt-get install -y -qq buildah > /dev/null
 
     - name: ReversingLabs - Prepare artifact
+      id: rl-prepare
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
       continue-on-error: true
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REF: ${{ steps.image.outputs.ref || inputs.image }}
+        IMAGE_CONFIG_DIGEST: ${{ steps.image.outputs.config-digest }}
+        REG_USER_INPUT: ${{ inputs.registry-username }}
+        REG_PASS_INPUT: ${{ inputs.registry-password }}
+        VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
+        VERACODE_TREE_CID: ${{ steps.veracode-package.outputs.tree-cid }}
+        EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
       run: |
         mkdir -p rl-scan-input
-        if [ -n "${{ inputs.image }}" ]; then
-          echo "Saving container image for ReversingLabs scan..."
+        if [ -n "$IMAGE" ]; then
+          echo "Saving container image ${IMAGE_REF} for ReversingLabs scan..."
 
           # Registry credentials: explicit inputs win, otherwise fall back to TRIVY_* env vars
-          REG_USER="${{ inputs.registry-username }}"
-          REG_PASS="${{ inputs.registry-password }}"
+          REG_USER="$REG_USER_INPUT"
+          REG_PASS="$REG_PASS_INPUT"
           [ -z "$REG_USER" ] && REG_USER="$TRIVY_USERNAME"
           [ -z "$REG_PASS" ] && REG_PASS="$TRIVY_PASSWORD"
 
           if command -v docker &> /dev/null && docker info &> /dev/null; then
             if [ -n "$REG_USER" ] && [ -n "$REG_PASS" ]; then
-              REGISTRY=$(echo "${{ inputs.image }}" | cut -d/ -f1)
+              REGISTRY=$(echo "$IMAGE" | cut -d/ -f1)
               echo "$REG_PASS" | docker login "$REGISTRY" -u "$REG_USER" --password-stdin
             fi
-            docker pull "${{ inputs.image }}"
-            docker save "${{ inputs.image }}" -o rl-scan-input/image.tar
+            # A local, never-pushed image (no registry digest) is saved as-is.
+            if [ -z "$IMAGE_CONFIG_DIGEST" ]; then
+              docker pull "$IMAGE_REF"
+            fi
+            docker save "$IMAGE_REF" -o rl-scan-input/image.tar
           elif command -v buildah &> /dev/null; then
             if [ -n "$REG_USER" ] && [ -n "$REG_PASS" ]; then
-              REGISTRY=$(echo "${{ inputs.image }}" | cut -d/ -f1)
+              REGISTRY=$(echo "$IMAGE" | cut -d/ -f1)
               echo "$REG_PASS" | sudo buildah login "$REGISTRY" -u "$REG_USER" --password-stdin
             fi
-            sudo buildah --storage-driver=vfs pull "${{ inputs.image }}"
-            sudo buildah --storage-driver=vfs push "${{ inputs.image }}" oci-archive:rl-scan-input/image.tar
+            sudo buildah --storage-driver=vfs pull "$IMAGE_REF"
+            sudo buildah --storage-driver=vfs push "$IMAGE_REF" oci-archive:rl-scan-input/image.tar
           else
             echo "::error::Neither docker nor buildah available to export image"
             exit 1
@@ -561,11 +799,20 @@ runs:
           echo "RL_SCAN_FILE=rl-scan-input/image.tar" >> $GITHUB_ENV
         else
           echo "Packaging source for ReversingLabs scan..."
+          # Identify the tree the archive is packaged from, before writing it.
+          TREE_CID=""
+          if [ -f veracode-upload.zip ]; then
+            TREE_CID="$VERACODE_TREE_CID"
+          elif [ -n "$VBUILD_CLI" ]; then
+            TREE_CID=$(bash "$GITHUB_ACTION_PATH/scripts/scanned-tree-cid.sh" "$VBUILD_CLI") || TREE_CID=""
+          fi
+          echo "tree-cid=$TREE_CID" >> "$GITHUB_OUTPUT"
           if [ -f veracode-upload.zip ]; then
             cp veracode-upload.zip rl-scan-input/source.zip
           else
             RL_EXCLUDE_ARGS=(-x "target/*" -x "vendor/*" -x "_build/*" -x ".git/*" -x "node_modules/*" -x "*.tar.gz" -x "rl-secure-install/*" -x "rl-store/*" -x "rl-scan-input/*" -x "scan-results/*")
-            for dir in ${{ inputs.exclude-dirs }}; do
+            read -r -d '' -a EXCLUDED <<< "$EXCLUDE_DIRS" || true
+            for dir in "${EXCLUDED[@]}"; do
               RL_EXCLUDE_ARGS+=(-x "${dir}/*")
             done
             zip -r rl-scan-input/source.zip . "${RL_EXCLUDE_ARGS[@]}"
@@ -577,19 +824,22 @@ runs:
       id: rl-scan
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
+      env:
+        RL_TRIAGE_FILE: ${{ inputs.rl-triage-file }}
+        RL_PACKAGE_URL: ${{ inputs.rl-package-url }}
       run: |
         $RL_SECURE init rl-store
-        if [ -n "${{ inputs.rl-triage-file }}" ]; then
-          if [ -f "${{ inputs.rl-triage-file }}" ]; then
+        if [ -n "$RL_TRIAGE_FILE" ]; then
+          if [ -f "$RL_TRIAGE_FILE" ]; then
             mkdir -p rl-store/.rl-secure
-            cp "${{ inputs.rl-triage-file }}" rl-store/.rl-secure/.repository-policy.info
-            echo "Applied rl-secure triage policy from ${{ inputs.rl-triage-file }}"
+            cp "$RL_TRIAGE_FILE" rl-store/.rl-secure/.repository-policy.info
+            echo "Applied rl-secure triage policy from ${RL_TRIAGE_FILE}"
           else
-            echo "::warning::rl-triage-file '${{ inputs.rl-triage-file }}' not found — proceeding without triage"
+            echo "::warning::rl-triage-file '${RL_TRIAGE_FILE}' not found — proceeding without triage"
           fi
         fi
         $RL_SECURE scan "$RL_SCAN_FILE" \
-          --purl="${{ inputs.rl-package-url }}" \
+          --purl="$RL_PACKAGE_URL" \
           --rl-store=rl-store \
           --replace
       continue-on-error: true
@@ -597,10 +847,14 @@ runs:
     - name: ReversingLabs - Generate reports
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
+      env:
+        RL_PACKAGE_URL: ${{ inputs.rl-package-url }}
       run: |
+        # Reports must come from this run's store, never an earlier file.
+        rm -rf scan-results/rl-report scan-results/rl-results.json scan-results/rl-results.sarif
         mkdir -p scan-results/rl-report
         $RL_SECURE report rl-json,rl-html,sarif \
-          --purl="${{ inputs.rl-package-url }}" \
+          --purl="$RL_PACKAGE_URL" \
           --rl-store=rl-store \
           --output-path=scan-results/rl-report
         if [ -f scan-results/rl-report/report.rl.json ]; then
@@ -620,14 +874,17 @@ runs:
     - name: ReversingLabs scan summary
       if: ${{ inputs.rl-scanner == 'true' }}
       shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        IMAGE_REF: ${{ steps.image.outputs.ref || inputs.image }}
       run: |
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### ReversingLabs Spectra Scan" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
 
-        if [ -n "${{ inputs.image }}" ]; then
+        if [ -n "$IMAGE" ]; then
           echo "**Scan type**: Container image" >> $GITHUB_STEP_SUMMARY
-          echo "**Target**: \`${{ inputs.image }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Target**: \`${IMAGE_REF}\`" >> $GITHUB_STEP_SUMMARY
         else
           echo "**Scan type**: Source archive" >> $GITHUB_STEP_SUMMARY
         fi
@@ -785,25 +1042,32 @@ runs:
     - name: ZAP - Install
       if: ${{ inputs.zap == 'true' }}
       shell: bash
+      env:
+        ZAP_TARGET: ${{ inputs.zap-target }}
+        ZAP_VERSION: ${{ inputs.zap-version }}
       run: |
-        if [ -z "${{ inputs.zap-target }}" ]; then
+        if [ -z "$ZAP_TARGET" ]; then
           echo "::error::zap-target must be set when zap is enabled"
           exit 1
         fi
         sudo apt-get update -qq && sudo apt-get install -y -qq default-jre > /dev/null 2>&1 || true
-        ZAP_VERSION="${{ inputs.zap-version }}"
         wget -q "https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Linux.tar.gz"
         tar -xzf "ZAP_${ZAP_VERSION}_Linux.tar.gz"
         rm "ZAP_${ZAP_VERSION}_Linux.tar.gz"
-        echo "ZAP_HOME=${{ github.workspace }}/ZAP_${ZAP_VERSION}" >> $GITHUB_ENV
+        echo "ZAP_HOME=$GITHUB_WORKSPACE/ZAP_${ZAP_VERSION}" >> $GITHUB_ENV
 
     - name: ZAP - Run baseline DAST scan
       id: zap-scan
       if: ${{ inputs.zap == 'true' }}
       shell: bash
+      env:
+        ZAP_TARGET: ${{ inputs.zap-target }}
+        SPIDER_MAX_DURATION: ${{ inputs.zap-spider-max-duration }}
+        RISK: ${{ inputs.zap-fail-on-risk }}
       run: |
         set +e
         mkdir -p zap-work
+        rm -f scan-results/zap-report.json
 
         # Build an Automation Framework plan equivalent to a ZAP baseline scan
         # (passive scanning during spidering — no active attacks against the target)
@@ -812,7 +1076,7 @@ runs:
           contexts:
             - name: target
               urls:
-                - "${{ inputs.zap-target }}"
+                - "${ZAP_TARGET}"
           parameters:
             failOnError: false
             progressToStdout: true
@@ -822,8 +1086,8 @@ runs:
               maxAlertsPerRule: 10
           - type: spider
             parameters:
-              maxDuration: ${{ inputs.zap-spider-max-duration }}
-              url: "${{ inputs.zap-target }}"
+              maxDuration: ${SPIDER_MAX_DURATION}
+              url: "${ZAP_TARGET}"
           - type: passiveScan-wait
             parameters:
               maxDuration: 5
@@ -850,7 +1114,7 @@ runs:
         echo "" >> $GITHUB_STEP_SUMMARY
         echo "### ZAP DAST Scan" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
-        echo "**Target**: ${{ inputs.zap-target }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Target**: ${ZAP_TARGET}" >> $GITHUB_STEP_SUMMARY
 
         if [ -f scan-results/zap-report.json ]; then
           HIGH=$(jq '[.site[]?.alerts[]? | select(.riskcode == "3")] | length' scan-results/zap-report.json 2>/dev/null || echo "0")
@@ -860,7 +1124,7 @@ runs:
           echo "**Alerts** — High: ${HIGH} | Medium: ${MEDIUM} | Low: ${LOW} | Informational: ${INFO}" >> $GITHUB_STEP_SUMMARY
 
           if [ "${HIGH}" != "0" ] || [ "${MEDIUM}" != "0" ]; then
-            echo "::warning title=ZAP DAST::High/Medium alerts detected against ${{ inputs.zap-target }}"
+            echo "::warning title=ZAP DAST::High/Medium alerts detected against ${ZAP_TARGET}"
           fi
         else
           echo "**Result**: No JSON report produced (exit code ${ZAP_EXIT_CODE})" >> $GITHUB_STEP_SUMMARY
@@ -875,7 +1139,30 @@ runs:
         fi
         rm -rf zap-work
 
+        # Optional alert policy (the plan has no exitStatus job, so ZAP's exit
+        # code reports plan errors/warnings, never alerts).
+        ZAP_ALERT_VIOLATIONS=0
+        if [ -n "$RISK" ]; then
+          case "${RISK,,}" in
+            high) MIN_RISK=3 ;;
+            medium) MIN_RISK=2 ;;
+            low) MIN_RISK=1 ;;
+            informational|info) MIN_RISK=0 ;;
+            *) MIN_RISK="" ;;
+          esac
+          if [ -z "$MIN_RISK" ]; then
+            echo "::error::Unrecognised zap-fail-on-risk '${RISK}' (allowed: high, medium, low, informational)"
+            ZAP_ALERT_VIOLATIONS=error
+          elif ! ZAP_ALERT_VIOLATIONS=$(jq --argjson min "$MIN_RISK" '[.site[]?.alerts[]? | select((.riskcode | tonumber) >= $min)] | length' scan-results/zap-report.json 2> /dev/null); then
+            echo "::error::Could not evaluate ZAP alerts against zap-fail-on-risk"
+            ZAP_ALERT_VIOLATIONS=error
+          elif [ "$ZAP_ALERT_VIOLATIONS" != "0" ]; then
+            echo "::error::ZAP reported ${ZAP_ALERT_VIOLATIONS} alert(s) at or above ${RISK} risk"
+          fi
+        fi
+
         echo "ZAP_SCAN_EXIT_CODE=$ZAP_EXIT_CODE" >> $GITHUB_ENV
+        echo "ZAP_ALERT_VIOLATIONS=$ZAP_ALERT_VIOLATIONS" >> $GITHUB_ENV
 
     - name: ZAP - Clean up install
       if: ${{ inputs.zap == 'true' }}
@@ -885,8 +1172,10 @@ runs:
     - name: Veracode DAST - Install CLI
       if: ${{ inputs.veracode-dast == 'true' }}
       shell: bash
+      env:
+        WEBHOOK: ${{ inputs.veracode-dast-webhook }}
       run: |
-        if [ -z "${{ inputs.veracode-dast-webhook }}" ]; then
+        if [ -z "$WEBHOOK" ]; then
           echo "::error::veracode-dast-webhook must be set when veracode-dast is enabled"
           exit 1
         fi
@@ -901,22 +1190,26 @@ runs:
         veracode --version
 
     - name: Veracode DAST - Run scan
-      id: veracode-dast-scan
+      id: vdast-scan
       if: ${{ inputs.veracode-dast == 'true' }}
       shell: bash
       env:
         VERACODE_API_KEY_ID: ${{ inputs.veracode-api-id }}
         VERACODE_API_KEY_SECRET: ${{ inputs.veracode-api-key }}
+        WEBHOOK: ${{ inputs.veracode-dast-webhook }}
+        VDAST_WAIT: ${{ inputs.veracode-dast-wait }}
+        VDAST_SEVERITY: ${{ inputs.veracode-dast-fail-on-severity }}
       run: |
         set +e
-        WEBHOOK="${{ inputs.veracode-dast-webhook }}"
         SCAN_LOG=scan-results/veracode-dast-scan.log
+        rm -f scan-results/veracode-dast-run.json scan-results/veracode-dast-results.json scan-results/veracode-dast-results.xml
+        STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
         # NOTE: the CLI's --fail-on-severity flag is unreliable — it exits 1 whenever any
         # findings exist (fail_threshold=0), regardless of the requested severity bucket.
         # We run the scan without that flag and apply the threshold ourselves against the
         # downloaded JSON (see "Apply severity threshold" below).
-        if [ "${{ inputs.veracode-dast-wait }}" = "true" ]; then
+        if [ "$VDAST_WAIT" = "true" ]; then
           veracode dynamic scan --webhook "$WEBHOOK" 2>&1 | tee "$SCAN_LOG"
           SCAN_EXIT=${PIPESTATUS[0]}
         else
@@ -925,60 +1218,96 @@ runs:
           veracode dynamic scan --webhook "$WEBHOOK" --background 2>&1 | tee "$SCAN_LOG"
           SCAN_EXIT=${PIPESTATUS[0]}
         fi
+        # VDAST_EXIT_CODE: 0 = no findings at the threshold, 1 = findings,
+        # 2 = the result could not be established (never a pass).
         VDAST_EXIT_CODE=0
+        VDAST_ERROR=""
         set -e
 
         # CLI prints lines like "Analysis run completed: analysis run id 507959" — match case-insensitively.
         RUN_ID=$(grep -oiE 'analysis run id:?[[:space:]]+[0-9]+' "$SCAN_LOG" | grep -oE '[0-9]+' | tail -1 || true)
 
-        jq -n \
-          --arg webhook "$WEBHOOK" \
-          --arg run_id "$RUN_ID" \
-          --arg mode "${{ inputs.veracode-dast-wait == 'true' && 'foreground' || 'background' }}" \
-          --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-          --arg exit_code "$VDAST_EXIT_CODE" \
-          '{webhook: $webhook, analysis_run_id: $run_id, mode: $mode, started_at: $started, exit_code: ($exit_code | tonumber)}' \
-          > scan-results/veracode-dast-run.json
-
         # If we waited and have a run-id, pull both JSON (machine-parseable) and JUnit (CI-friendly) reports.
         # The CLI auto-appends the format extension to --output, so pass the basename without extension.
-        if [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -n "$RUN_ID" ]; then
+        if [ "$VDAST_WAIT" = "true" ] && [ -n "$RUN_ID" ]; then
           veracode dynamic results \
             --webhook "$WEBHOOK" \
             --analysis-run-id "$RUN_ID" \
             --format json \
-            --output scan-results/veracode-dast-results || echo "::warning::Failed to download Veracode DAST JSON results for run $RUN_ID"
+            --output scan-results/veracode-dast-results || VDAST_ERROR="failed to download JSON results for run $RUN_ID"
           veracode dynamic results \
             --webhook "$WEBHOOK" \
             --analysis-run-id "$RUN_ID" \
             --format junit \
             --output scan-results/veracode-dast-results || echo "::warning::Failed to download Veracode DAST JUnit results for run $RUN_ID"
-        elif [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -z "$RUN_ID" ]; then
-          echo "::warning::veracode-dast-wait=true but could not extract analysis-run-id from scan log; results not downloaded"
+        elif [ "$VDAST_WAIT" = "true" ] && [ -z "$RUN_ID" ]; then
+          VDAST_ERROR="could not extract analysis-run-id from scan log; results not downloaded"
         fi
 
         # Apply severity threshold ourselves (CLI --fail-on-severity is broken; see scan step note).
-        # Map Veracode severity names to CVSS-3 bucket lower bounds.
-        if [ "${{ inputs.veracode-dast-wait }}" = "true" ] && [ -f scan-results/veracode-dast-results.json ]; then
-          THRESHOLD_MIN=$(echo "${{ inputs.veracode-dast-fail-on-severity }}" | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//' | awk '
-            /^very-high$/ { print 9.0 }
-            /^high$/      { print 7.0 }
-            /^medium$/    { print 4.0 }
-            /^low$/       { print 0.1 }
-            /^very-low$|^informational$/ { print 0 }
-          ' | sort -n | head -1)
-          if [ -n "$THRESHOLD_MIN" ]; then
-            VIOLATIONS=$(jq --argjson t "$THRESHOLD_MIN" '[.findings[]?[]? | select((.max_cvss // 0) >= $t)] | length' scan-results/veracode-dast-results.json 2>/dev/null || echo 0)
-            if [ "${VIOLATIONS:-0}" -gt 0 ]; then
-              echo "::warning::Veracode DAST: ${VIOLATIONS} finding(s) at or above CVSS ${THRESHOLD_MIN} (severity threshold: ${{ inputs.veracode-dast-fail-on-severity }})"
-              VDAST_EXIT_CODE=1
+        # Map Veracode severity names to CVSS-3 bucket lower bounds. Anything that prevents
+        # evaluating the threshold is an error, not a pass.
+        if [ "$VDAST_WAIT" = "true" ]; then
+          if [ "$SCAN_EXIT" != "0" ] && [ "$SCAN_EXIT" != "1" ]; then
+            VDAST_ERROR="Veracode CLI scan exited ${SCAN_EXIT}"
+          fi
+          THRESHOLD_MIN=""
+          for SEVERITY in $(echo "$VDAST_SEVERITY" | tr ',' ' ' | tr '[:upper:]' '[:lower:]'); do
+            case "$SEVERITY" in
+              very-high) BOUND=9.0 ;;
+              high) BOUND=7.0 ;;
+              medium) BOUND=4.0 ;;
+              low) BOUND=0.1 ;;
+              very-low|informational) BOUND=0 ;;
+              *) VDAST_ERROR="unrecognised veracode-dast-fail-on-severity value '${SEVERITY}'"; continue ;;
+            esac
+            if [ -z "$THRESHOLD_MIN" ] || awk -v a="$BOUND" -v b="$THRESHOLD_MIN" 'BEGIN { exit !(a < b) }'; then
+              THRESHOLD_MIN=$BOUND
+            fi
+          done
+          [ -z "$THRESHOLD_MIN" ] && [ -z "$VDAST_ERROR" ] && VDAST_ERROR="veracode-dast-fail-on-severity names no severity"
+          if [ -z "$VDAST_ERROR" ] && [ ! -f scan-results/veracode-dast-results.json ]; then
+            VDAST_ERROR="no JSON results for run $RUN_ID"
+          fi
+          if [ -z "$VDAST_ERROR" ]; then
+            if COUNTS=$(jq -r --argjson t "$THRESHOLD_MIN" '
+                if type != "object" or ((has("findings") or has("total_count")) | not) then error("unrecognised results")
+                elif ((.findings // {}) | type) != "object" then error("findings is not an object")
+                else [(.findings // {})[][] | (.max_cvss // 0)] | "\(length) \(map(select(. >= $t)) | length)" end
+              ' scan-results/veracode-dast-results.json); then
+              read -r TOTAL_FINDINGS VIOLATIONS <<< "$COUNTS"
+              if [ "$VIOLATIONS" -gt 0 ]; then
+                echo "::warning::Veracode DAST: ${VIOLATIONS} finding(s) at or above CVSS ${THRESHOLD_MIN} (severity threshold: ${VDAST_SEVERITY})"
+                VDAST_EXIT_CODE=1
+              elif [ "$SCAN_EXIT" != "0" ] && [ "$TOTAL_FINDINGS" = "0" ]; then
+                VDAST_ERROR="Veracode CLI scan exited ${SCAN_EXIT} without reporting any finding"
+              elif [ "$SCAN_EXIT" != "0" ]; then
+                # The CLI exits 1 whenever any finding exists; none met the threshold.
+                echo "::warning::Veracode CLI scan exited ${SCAN_EXIT} for ${TOTAL_FINDINGS} finding(s) below the severity threshold — treating as warning"
+              fi
+            else
+              VDAST_ERROR="could not evaluate scan-results/veracode-dast-results.json"
             fi
           fi
+          if [ -n "$VDAST_ERROR" ]; then
+            echo "::error::Veracode DAST: ${VDAST_ERROR}"
+            VDAST_EXIT_CODE=2
+          fi
+        fi
+        if [ "$VDAST_WAIT" != "true" ] && [ "$SCAN_EXIT" != "0" ]; then
+          echo "::warning::Veracode CLI background scan exited ${SCAN_EXIT}"
         fi
 
-        if [ "$SCAN_EXIT" != "0" ] && [ "$VDAST_EXIT_CODE" = "0" ]; then
-          echo "::warning::Veracode CLI scan exited ${SCAN_EXIT} but no findings met the severity threshold — treating as warning"
-        fi
+        jq -n \
+          --arg webhook "$WEBHOOK" \
+          --arg run_id "$RUN_ID" \
+          --arg mode "${{ inputs.veracode-dast-wait == 'true' && 'foreground' || 'background' }}" \
+          --arg started "$STARTED" \
+          --arg exit_code "$VDAST_EXIT_CODE" \
+          --arg scan_exit_code "$SCAN_EXIT" \
+          --arg error "$VDAST_ERROR" \
+          '{webhook: $webhook, analysis_run_id: $run_id, mode: $mode, started_at: $started, exit_code: ($exit_code | tonumber), scan_exit_code: ($scan_exit_code | tonumber)} + (if $error == "" then {} else {error: $error} end)' \
+          > scan-results/veracode-dast-run.json
 
         # Summary
         echo "" >> $GITHUB_STEP_SUMMARY
@@ -1029,9 +1358,12 @@ runs:
         echo "VERACODE_DAST_EXIT_CODE=$VDAST_EXIT_CODE" >> $GITHUB_ENV
 
     - name: Write scan run metadata
-      if: ${{ inputs.attest == 'true' }}
+      if: ${{ always() && inputs.attest == 'true' }}
       shell: bash
+      env:
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: |
+        mkdir -p scan-results
         jq -n \
           --arg run_id "${GITHUB_RUN_ID}" \
           --arg run_attempt "${GITHUB_RUN_ATTEMPT}" \
@@ -1041,39 +1373,59 @@ runs:
           --arg ref "${GITHUB_REF}" \
           --arg event "${GITHUB_EVENT_NAME}" \
           --arg workflow "${GITHUB_WORKFLOW}" \
-          --arg artifact_name "${{ inputs.artifact-name }}" \
+          --arg artifact_name "$ARTIFACT_NAME" \
           --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" \
           '{run_id: $run_id, run_attempt: $run_attempt, job: $job, runner: $runner, sha: $sha, ref: $ref, event: $event, workflow: $workflow, artifact_name: $artifact_name, timestamp: $timestamp}' \
           > scan-results/run-metadata.json
 
-    - name: VBuild Provenance Attestation
-      if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@v0.14.0
-      with:
-        output: 'scan-results/'
-        embedded-output-blobs: |
-          trivy-results.sarif
-          security-scan-output.txt
-          license-scan-output.txt
-          trivy-misconfig-results.sarif
-          trivy-misconfig-output.txt
-          veracode-pipeline-results.json
-          veracode-results.sarif
-          veracode-container-results.json
-          rl-results.json
-          rl-results.sarif
-          zap-report.json
-          veracode-dast-run.json
-          veracode-dast-results.json
-          veracode-dast-results.xml
-          run-metadata.json
-        signer: ${{ inputs.signer }}
-        artifact-name: ${{ inputs.artifact-name }}
-        slsa-provenance: true
-        sigstore: true
+    - name: Issue scan credentials
+      if: ${{ always() && inputs.attest == 'true' && steps.vbuild.outcome == 'success' }}
+      shell: bash
+      env:
+        VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
+        VBUILD_INPUT_CID: ${{ steps.vbuild.outputs.input-cid }}
+        SCAN_IMAGE: ${{ inputs.image }}
+        SCAN_IMAGE_REF: ${{ steps.image.outputs.ref }}
+        SCAN_IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        SCAN_IMAGE_CONFIG_DIGEST: ${{ steps.image.outputs.config-digest }}
+        SCAN_TRIVY_OUTCOME: ${{ steps.trivy-scan.outcome }}
+        SCAN_TRIVY_SEVERITY: ${{ inputs.trivy-severity }}
+        SCAN_LICENSE: ${{ inputs.license-scanning }}
+        SCAN_LICENSE_SEVERITY: ${{ inputs.license-severity }}
+        SCAN_IGNORED_LICENSES: ${{ inputs.ignored-licenses }}
+        SCAN_MISCONFIG: ${{ inputs.misconfig }}
+        SCAN_MISCONFIG_OUTCOME: ${{ steps.trivy-misconfig.outcome }}
+        SCAN_VERACODE: ${{ inputs.veracode }}
+        SCAN_VERACODE_OUTCOME: ${{ inputs.image == '' && steps.veracode-pipeline.outcome || steps.veracode-container.outcome }}
+        SCAN_VERACODE_EXECUTION_OUTCOME: ${{ inputs.image == '' && steps.veracode-pipeline.outcome || steps.veracode-container-scan.outcome }}
+        SCAN_VERACODE_SEVERITY: ${{ inputs.veracode-severity }}
+        SCAN_VERACODE_BASELINE: ${{ inputs.veracode-baseline }}
+        SCAN_RL: ${{ inputs.rl-scanner }}
+        SCAN_RL_OUTCOME: ${{ steps.rl-scan.outcome }}
+        SCAN_ZAP: ${{ inputs.zap }}
+        SCAN_ZAP_OUTCOME: ${{ steps.zap-scan.outcome }}
+        SCAN_ZAP_TARGET: ${{ inputs.zap-target }}
+        SCAN_ZAP_FAIL_ON_RISK: ${{ inputs.zap-fail-on-risk }}
+        SCAN_VDAST: ${{ inputs.veracode-dast }}
+        SCAN_VDAST_WAIT: ${{ inputs.veracode-dast-wait }}
+        SCAN_VDAST_WEBHOOK: ${{ inputs.veracode-dast-webhook }}
+        SCAN_VDAST_OUTCOME: ${{ steps.vdast-scan.outcome }}
+        SCAN_VDAST_SEVERITY: ${{ inputs.veracode-dast-fail-on-severity }}
+        SCAN_TREE_CID_TRIVY: ${{ steps.trivy-scan.outputs.tree-cid }}
+        SCAN_TREE_CID_MISCONFIG: ${{ steps.trivy-misconfig.outputs.tree-cid }}
+        SCAN_TREE_CID_VERACODE: ${{ steps.veracode-package.outputs.tree-cid }}
+        SCAN_TREE_CID_RL: ${{ steps.rl-prepare.outputs.tree-cid }}
+      run: |
+        # A local image is identified by its config digest; confirm the tag
+        # still names it after every scanner ran.
+        if [ -n "$SCAN_IMAGE_CONFIG_DIGEST" ]; then
+          SCAN_IMAGE_CONFIG_DIGEST_AFTER=$(docker image inspect --format '{{.Id}}' "$SCAN_IMAGE" 2> /dev/null || true)
+          export SCAN_IMAGE_CONFIG_DIGEST_AFTER
+        fi
+        python3 "$GITHUB_ACTION_PATH/scripts/issue-credentials.py"
 
     - name: Upload scan results artifact
-      if: ${{ inputs.upload-artifact == 'true' }}
+      if: ${{ always() && inputs.upload-artifact == 'true' }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.results-artifact-name }}
@@ -1081,7 +1433,12 @@ runs:
         retention-days: 30
 
     - name: Check all scan exit codes
+      if: ${{ always() }}
       shell: bash
+      env:
+        VERACODE_PIPELINE_OUTCOME: ${{ steps.veracode-pipeline.outcome }}
+        VERACODE_CONTAINER_OUTCOME: ${{ steps.veracode-container.outcome }}
+        RL_SCAN_OUTCOME: ${{ steps.rl-scan.outcome }}
       run: |
         FAILED=0
         if [ "${TRIVY_SCAN_EXIT_CODE:-0}" != "0" ]; then
@@ -1096,16 +1453,20 @@ runs:
           echo "::error::Trivy misconfiguration scan failed (exit code: $MISCONFIG_SCAN_EXIT_CODE)"
           FAILED=1
         fi
-        if [ "${{ steps.veracode-pipeline.outcome }}" = "failure" ] || [ "${{ steps.veracode-container.outcome }}" = "failure" ]; then
+        if [ "$VERACODE_PIPELINE_OUTCOME" = "failure" ] || [ "$VERACODE_CONTAINER_OUTCOME" = "failure" ]; then
           echo "::error::Veracode scan failed"
           FAILED=1
         fi
-        if [ "${{ steps.rl-scan.outcome }}" = "failure" ]; then
+        if [ "$RL_SCAN_OUTCOME" = "failure" ]; then
           echo "::error::ReversingLabs scan failed"
           FAILED=1
         fi
         if [ "${ZAP_SCAN_EXIT_CODE:-0}" != "0" ]; then
           echo "::error::ZAP DAST scan failed (exit code: $ZAP_SCAN_EXIT_CODE)"
+          FAILED=1
+        fi
+        if [ "${ZAP_ALERT_VIOLATIONS:-0}" != "0" ]; then
+          echo "::error::ZAP alerts violate zap-fail-on-risk (${ZAP_ALERT_VIOLATIONS})"
           FAILED=1
         fi
         if [ "${VERACODE_DAST_EXIT_CODE:-0}" != "0" ]; then

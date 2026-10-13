@@ -1,0 +1,13 @@
+# Changelog
+
+## Unreleased
+
+- Start VBuild before scanners run and append signed `ComponentAttestation` / `EvaluationReportV1` credentials to its final manifest.
+- Register embedded, named scan reports as computation outputs, preserving failing scan results and excluding incomplete background analyses from completed claims.
+- Identify scanned container images with immutable OCI/config digests instead of attesting repository bytes as the image.
+- Issue a Trivy, ReversingLabs, Veracode pipeline/container, ZAP, or Veracode DAST result only when its structured report establishes it; scanner errors, unknown severities, and unparseable or stale results are recorded as errors.
+- Resolve an attested image to one digest that every scanner scans, and attest web scans against a descriptor of the scanned target.
+- Add `zap-fail-on-risk` (default `high`) to fail on ZAP alerts at or above a risk level.
+- Issue repository scan credentials only when the tree each scanner read has the CID VBuild recorded as the input; a workspace changed after VBuild recorded it is an error.
+- Cross-check the Veracode container severity check against the matches in its report, and confirm an image's manifest digest from Trivy's `RepoDigests` (a local image's config digest from its `ImageID`) instead of accepting it unverified.
+- Pass inputs to run scripts through environment variables instead of interpolating them into the scripts, and stop exporting `registry-username`/`registry-password` to later steps through `GITHUB_ENV`.
