@@ -266,6 +266,8 @@ class ClaimsTest(unittest.TestCase):
             descriptor = next(e["descriptor"] for e in entries if "descriptor" in e)
             self.assertEqual(descriptor["manifestDigest"], digest)
             self.assertEqual(descriptor["reference"], "example.test/image@" + digest)
+            # Binary is the viewer's type for a runnable artifact; it has no Container type.
+            self.assertEqual(next(e["metadata"] for e in entries if "descriptor" in e)["assetType"], "Binary")
             self.assertEqual(next(e["subject"] for e in entries if "subject" in e)["id"], "urn:cid:target-cid")
             # Trivy reporting another digest, or no resolution at all, is an error.
             trivy.write_text(json.dumps({"SchemaVersion": 2, "Metadata": {"RepoDigests": ["example.test/image@sha256:" + "d" * 64]}}))

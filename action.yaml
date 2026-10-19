@@ -22,6 +22,10 @@ inputs:
     description: 'Name for the provenance artifact'
     required: false
     default: 'code-scan-provenance'
+  parent-jobs:
+    description: 'Comma/newline-separated job IDs in this run whose VBuild manifests this scan chains onto (passed to vbuild-action). Their final outputs become inputs of the scan computation, for example the job that built the image being scanned. Requires attest: true.'
+    required: false
+    default: ''
   results-artifact-name:
     description: 'Name for the scan results artifact'
     required: false
@@ -186,6 +190,7 @@ runs:
           run-metadata.json
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
+        parent-jobs: ${{ inputs.parent-jobs }}
         slsa-provenance: true
         sigstore: true
 

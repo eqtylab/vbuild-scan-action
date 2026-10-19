@@ -318,7 +318,7 @@ def issue(env=os.environ, directory=Path("scan-results")):
         image_subject = None
         if env.get("SCAN_IMAGE"):
             try:
-                image_subject = register("image", image_descriptor(env, directory), "Scanned Container Image", "Container")
+                image_subject = register("image", image_descriptor(env, directory), "Scanned Container Image", "Binary")
             except (OSError, ValueError, RuntimeError, Unverified, subprocess.SubprocessError) as error:
                 status.append({"scanner": "image-subject", "status": "error", "reason": str(error)})
                 failed = True
