@@ -268,7 +268,14 @@ def image_descriptor(env, directory):
             raise RuntimeError("local image tag changed during the scan")
     else:
         raise RuntimeError("image was not resolved to an immutable digest")
-    return {"type": "OCIImage", "image": env["SCAN_IMAGE"], "reference": env.get("SCAN_IMAGE_REF") or env["SCAN_IMAGE"], "manifestDigest": digest, "configDigest": config_digest, "repoDigests": repo_digests}
+    if not isinstance(config_digest, str) or not DIGEST.fullmatch(config_digest):
+        raise RuntimeError(f"Trivy reported no usable image ID ({config_digest!r})")
+    # The identity is the image ID alone, in the bytes vbuild-action's
+    # output-image writes, so a build job's image output and this scan's input
+    # are the same node; how it was referenced and pulled goes in the metadata.
+    identity = {"imageId": config_digest, "type": "OCIImage"}
+    details = {"image": env["SCAN_IMAGE"], "reference": env.get("SCAN_IMAGE_REF") or env["SCAN_IMAGE"], "manifestDigest": digest, "repoDigests": repo_digests}
+    return identity, details
 
 
 def target_descriptor(name, env, directory, report_path):
@@ -305,20 +312,23 @@ def issue(env=os.environ, directory=Path("scan-results")):
             return value
 
         def write(name, value):
+            # Compact, in insertion order: an image's identity must match
+            # vbuild-action's output-image bytes exactly.
             path = temporary / name
-            path.write_text(json.dumps(value), encoding="utf-8")
+            path.write_text(json.dumps(value, separators=(",", ":")), encoding="utf-8")
             return path
 
-        def register(kind, descriptor, name, asset_type):
+        def register(kind, descriptor, name, asset_type, details=None):
             # The descriptor's CID identifies the descriptor, which names the
             # evaluated resource; digests and URLs inside it remain explicit.
-            return run("input", "add", write(kind + ".json", descriptor), "--metadata", write(kind + "-metadata.json", {"name": name, "assetType": asset_type, **descriptor}))
+            return run("input", "add", write(kind + ".json", descriptor), "--metadata", write(kind + "-metadata.json", {"name": name, "assetType": asset_type, **descriptor, **(details or {})}))
 
         # Image scans attest the immutable image descriptor, not repository bytes.
         image_subject = None
         if env.get("SCAN_IMAGE"):
             try:
-                image_subject = register("image", image_descriptor(env, directory), "Scanned Container Image", "Binary")
+                identity, details = image_descriptor(env, directory)
+                image_subject = register("image", identity, details["reference"], "Binary", details)
             except (OSError, ValueError, RuntimeError, Unverified, subprocess.SubprocessError) as error:
                 status.append({"scanner": "image-subject", "status": "error", "reason": str(error)})
                 failed = True

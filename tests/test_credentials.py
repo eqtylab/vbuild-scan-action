@@ -127,7 +127,7 @@ class ClaimsTest(unittest.TestCase):
                        "entry={'args':args}\n"
                        "if '--subject' in args: entry['subject']=json.loads(Path(args[args.index('--subject')+1]).read_text())\n"
                        "if '--metadata' in args: entry['metadata']=json.loads(Path(args[args.index('--metadata')+1]).read_text())\n"
-                       "if args[0]=='input': entry['descriptor']=json.loads(Path(args[2]).read_text())\n"
+                       "if args[0]=='input': entry['raw']=Path(args[2]).read_text(); entry['descriptor']=json.loads(entry['raw'])\n"
                        "with p.open('a') as f: f.write(json.dumps(entry)+'\\n')\n"
                        "print({'output':'report-cid','input':'target-cid'}.get(args[0],'urn:cid:statement-id'))\n")
         cli.chmod(0o755)
@@ -263,11 +263,15 @@ class ClaimsTest(unittest.TestCase):
             trivy.write_text(json.dumps({"SchemaVersion": 2, "Metadata": {"RepoDigests": ["example.test/image@" + digest], "ImageID": "sha256:" + "c" * 64}}))
             self.assertEqual(claims.issue(env, reports), 0)
             entries = [json.loads(line) for line in calls.read_text().splitlines()]
-            descriptor = next(e["descriptor"] for e in entries if "descriptor" in e)
-            self.assertEqual(descriptor["manifestDigest"], digest)
-            self.assertEqual(descriptor["reference"], "example.test/image@" + digest)
+            # The identity is the image ID alone, in vbuild-action's output-image bytes.
+            image_json = next(e["raw"] for e in entries if "descriptor" in e)
+            self.assertEqual(image_json, '{"imageId":"sha256:' + "c" * 64 + '","type":"OCIImage"}')
+            metadata = next(e["metadata"] for e in entries if "descriptor" in e)
             # Binary is the viewer's type for a runnable artifact; it has no Container type.
-            self.assertEqual(next(e["metadata"] for e in entries if "descriptor" in e)["assetType"], "Binary")
+            self.assertEqual(metadata["assetType"], "Binary")
+            self.assertEqual(metadata["manifestDigest"], digest)
+            self.assertEqual(metadata["reference"], "example.test/image@" + digest)
+            self.assertEqual(metadata["name"], "example.test/image@" + digest)
             self.assertEqual(next(e["subject"] for e in entries if "subject" in e)["id"], "urn:cid:target-cid")
             # Trivy reporting another digest, or no resolution at all, is an error.
             trivy.write_text(json.dumps({"SchemaVersion": 2, "Metadata": {"RepoDigests": ["example.test/image@sha256:" + "d" * 64]}}))
@@ -349,11 +353,14 @@ class ClaimsTest(unittest.TestCase):
             digest = "sha256:" + "a" * 64
             env.update({"SCAN_IMAGE": "example.test/image:tag", "SCAN_IMAGE_REF": "example.test/image@" + digest, "SCAN_IMAGE_DIGEST": digest,
                         "SCAN_TRIVY_OUTCOME": "success", "TRIVY_SCAN_EXIT_CODE": "1"})
-            (reports / "trivy-results.json").write_text(json.dumps({"SchemaVersion": 2, "Metadata": {"RepoDigests": ["example.test/image@" + digest]},
+            (reports / "trivy-results.json").write_text(json.dumps({"SchemaVersion": 2, "Metadata": {"RepoDigests": ["example.test/image@" + digest], "ImageID": "sha256:" + "b" * 64},
                                                                     "Results": [{"Vulnerabilities": [{"Severity": "HIGH"}]}]}))
             self.assertEqual(claims.issue(env, reports), 0)
             status = json.loads((reports / "scan-credentials-status.json").read_text())[0]
             self.assertNotEqual(status["subjectId"], "urn:cid:" + env["VBUILD_INPUT_CID"])
+            # The scanned image is the node vbuild-action's output-image registers for the same image ID.
+            (root / "output-image.json").write_text('{"imageId":"sha256:' + "b" * 64 + '","type":"OCIImage"}')
+            self.assertEqual(status["subjectId"], "urn:cid:" + run("cid", "compute", str(root / "output-image.json")))
             output = run("cid", "compute", str(reports))
             compute = run("integrity", "add-computation-statement", "--input", env["VBUILD_INPUT_CID"], "--output", output)
             path = root / "manifest.json"

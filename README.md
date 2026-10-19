@@ -120,7 +120,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `attest` | Attest scan results with vbuild (requires TEE runner) | `false` |
 | `signer` | DID signer for vbuild attestation | `vcomp-notary` |
 | `artifact-name` | Name for the provenance artifact | `code-scan-provenance` |
-| `parent-jobs` | Job IDs in this run whose VBuild manifests this scan chains onto, such as the job that built the scanned image; their outputs become inputs of the scan (requires `attest: true`) | `''` |
+| `parent-jobs` | Job IDs in this run whose VBuild manifests this scan chains onto, such as the job that built the scanned image; their outputs become inputs of the scan (requires `attest: true`). With vbuild-action's `output-image` in that job, the built image and the scanned image are the same node | `''` |
 | `results-artifact-name` | Name for the scan results artifact | `scan-results` |
 | `license-scanning` | Enable license scanning (reports restricted/unknown licenses) | `false` |
 | `license-severity` | Severities for license scanning (UNKNOWN = unidentifiable) | `HIGH,CRITICAL,UNKNOWN` |
