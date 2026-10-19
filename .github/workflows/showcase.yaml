@@ -1,0 +1,75 @@
+name: Showcase provenance chain
+
+# One run that shows the recent VBuild features together: signed scan
+# credentials (Trivy and Veracode) in the first job, a two-level chain of jobs
+# merged into one manifest with parent-jobs, and a single short viewer link from
+# the link service that shows every job as it finishes.
+on:
+  push:
+    branches:
+      - showcase-provenance-chain
+  workflow_dispatch:
+
+jobs:
+  scan:
+    name: Scan (signed scan credentials)
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan this repo with Trivy and Veracode
+        uses: ./
+        with:
+          attest: true
+          install-trivy: true
+          signer: vcomp-notary
+          sarif: false
+          artifact-name: showcase-provenance
+          results-artifact-name: showcase-scan-results
+          veracode: true
+          veracode-api-id: ${{ secrets.VERACODE_API_ID }}
+          veracode-api-key: ${{ secrets.VERACODE_API_KEY }}
+          veracode-severity: "'Very High,High'"
+          rl-scanner: false
+
+  build:
+    name: Build (chained on the scan)
+    needs: scan
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+        with:
+          output: dist/
+          signer: vcomp-notary
+          artifact-name: showcase-provenance
+          parent-jobs: scan
+      - name: Package the action
+        run: |
+          mkdir -p dist
+          tar --sort=name --mtime='@0' --owner=0 --group=0 -czf dist/vbuild-scan-action.tgz action.yaml scripts README.md
+
+  release:
+    name: Release (chained on the build)
+    needs: build
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+        with:
+          output: release/
+          signer: vcomp-notary
+          artifact-name: showcase-provenance
+          parent-jobs: build
+      - name: Write release notes
+        run: |
+          mkdir -p release
+          printf 'Showcase release of %s at %s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" > release/NOTES.txt
