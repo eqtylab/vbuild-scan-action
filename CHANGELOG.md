@@ -10,4 +10,6 @@
 - Add `zap-fail-on-risk` (default `high`) to fail on ZAP alerts at or above a risk level.
 - Issue repository scan credentials only when the tree each scanner read has the CID VBuild recorded as the input; a workspace changed after VBuild recorded it is an error.
 - Cross-check the Veracode container severity check against the matches in its report, and confirm an image's manifest digest from Trivy's `RepoDigests` (a local image's config digest from its `ImageID`) instead of accepting it unverified.
+- Add `parent-jobs` to chain a scan onto earlier VBuild jobs in the run, so an image scan links to the job that built the image.
+- Register a scanned container image with asset type `Binary`, which the viewer recognizes, instead of `Container`, identified by its image ID alone (`{"imageId":…,"type":"OCIImage"}`, the bytes vbuild-action's `output-image` writes); its reference and digests move to its metadata. A scan chained with `parent-jobs` onto the job that built the image takes that job's image output as its input.
 - Pass inputs to run scripts through environment variables instead of interpolating them into the scripts, and stop exporting `registry-username`/`registry-password` to later steps through `GITHUB_ENV`.
