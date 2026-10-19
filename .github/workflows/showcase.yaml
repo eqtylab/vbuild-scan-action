@@ -1,9 +1,13 @@
 name: Showcase provenance chain
 
-# One run that shows the recent VBuild features together: signed scan
-# credentials (Trivy and Veracode) in the first job, a two-level chain of jobs
-# merged into one manifest with parent-jobs, and a single short viewer link from
-# the link service that shows every job as it finishes.
+# One run, one manifest and one short viewer link from the link service:
+#   scan        signed Trivy and Veracode scan credentials for this repository
+#   image       docker build through the runner's podman sidecar, registered
+#               with output-image: the image itself is the job's output
+#   image-scan  signed Trivy result for that image, chained on the image job,
+#               so the image node is the image job's output and this job's input
+#   release     fans in image and image-scan, with SLSA provenance, a Sigstore
+#               bundle and an embedded output blob
 on:
   push:
     branches:
@@ -12,14 +16,16 @@ on:
 
 jobs:
   scan:
-    name: Scan (signed scan credentials)
+    name: Scan (Trivy and Veracode)
     runs-on: vbuild-staging
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
-      - name: Scan this repo with Trivy and Veracode
+      - name: Scan this repository
+        # A finding is recorded as a signed fail result; keep the chain going.
+        continue-on-error: true
         uses: ./
         with:
           attest: true
@@ -34,8 +40,8 @@ jobs:
           veracode-severity: "'Very High,High'"
           rl-scanner: false
 
-  build:
-    name: Build (chained on the scan)
+  image:
+    name: Image (docker build, output-image)
     needs: scan
     runs-on: vbuild-staging
     permissions:
@@ -43,32 +49,71 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+      - uses: eqtylab/vbuild-action@5df536d192ca096d139667a8137c9356a4e5c890
         with:
-          output: dist/
+          output-image: vbuild-scan-action:showcase
           signer: vcomp-notary
           artifact-name: showcase-provenance
           parent-jobs: scan
-      - name: Package the action
-        run: |
-          mkdir -p dist
-          tar --sort=name --mtime='@0' --owner=0 --group=0 -czf dist/vbuild-scan-action.tgz action.yaml scripts README.md
+      - name: Build the image
+        run: docker build -t vbuild-scan-action:showcase -f showcase/Dockerfile .
+      # Only so the image scan, on another runner, can load the same image;
+      # the manifest records the image, not this tar.
+      - name: Hand the image to the image scan
+        run: docker save -o "$RUNNER_TEMP/image.tar" vbuild-scan-action:showcase
+      - uses: actions/upload-artifact@v4
+        with:
+          name: showcase-image
+          path: ${{ runner.temp }}/image.tar
+          retention-days: 3
 
-  release:
-    name: Release (chained on the build)
-    needs: build
+  image-scan:
+    name: Image scan (Trivy on the built image)
+    needs: image
     runs-on: vbuild-staging
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+      - uses: actions/download-artifact@v4
+        with:
+          name: showcase-image
+          path: ${{ runner.temp }}/image
+      - name: Load the image
+        run: docker load -i "$RUNNER_TEMP/image/image.tar"
+      - name: Scan the image
+        continue-on-error: true
+        uses: ./
+        with:
+          image: vbuild-scan-action:showcase
+          parent-jobs: image
+          attest: true
+          install-trivy: true
+          signer: vcomp-notary
+          sarif: false
+          artifact-name: showcase-provenance
+          results-artifact-name: showcase-image-scan-results
+          rl-scanner: false
+
+  release:
+    name: Release (fans in image and image-scan)
+    needs: [image, image-scan]
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eqtylab/vbuild-action@5df536d192ca096d139667a8137c9356a4e5c890
         with:
           output: release/
           signer: vcomp-notary
           artifact-name: showcase-provenance
-          parent-jobs: build
+          parent-jobs: image, image-scan
+          slsa-provenance: true
+          sigstore: true
+          embedded-output-blobs: NOTES.txt
       - name: Write release notes
         run: |
           mkdir -p release
