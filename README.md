@@ -2,6 +2,87 @@
 
 A reusable GitHub Action for security, compliance, and license scanning with optional TEE-attested provenance via [vbuild](https://github.com/eqtylab/vbuild).
 
+## Scan credentials
+
+With `attest: true`, VBuild initializes before scanning and finalizes in its post
+step, including when a scan fails. Each completed scan appends a signed
+`ComponentAttestation` whose subject contains:
+
+```json
+{
+  "id": "urn:cid:<evaluated-resource>",
+  "component": {
+    "type": "EvaluationReportV1",
+    "producer": "Trivy",
+    "producerInfo": { "version": "<observed-version>" },
+    "result": "pass",
+    "report": "urn:cid:<embedded-report>"
+  }
+}
+```
+
+The report has signed name/asset metadata and is a computation output. Version
+information is omitted when unavailable (ZAP's comes from the `@version` field
+of its report, not from the `zap-version` input). `pass` means the completed
+scanner met the configured policy; it does not mean the resource is free of
+vulnerabilities. Credential proof verification is separate from that claim.
+Per scanner, a result is only issued when it is established as follows:
+
+| Scanner | `fail` | `pass` |
+|---|---|---|
+| Trivy (vulnerability, license, misconfiguration) | non-zero exit **and** the JSON report (`trivy-results.json`, `trivy-license-results.json`, `trivy-misconfig-results.json`) lists findings at the configured severities | exit 0 and no such findings in the report |
+| Veracode pipeline scan | the scan completed (`scan_status: SUCCESS`), the action failed, and the results (the scanner's filtered results when present, which apply `veracode-baseline`) contain findings at `veracode-severity` | it completed, the action succeeded, and there are none |
+| Veracode container scan | the severity check reported matches at `veracode-severity` and the results contain them | it reported none and the results contain none |
+| ReversingLabs | `rl-secure scan` completed and the rl-json report's `report.info.file.quality.status` is `fail` | it completed and the status is `pass` |
+| ZAP | the automation plan completed (exit 0, or 2 for plan warnings) and the report has alerts at or above `zap-fail-on-risk` | it completed and has no such alerts; with an empty `zap-fail-on-risk` a completed plan is a pass |
+| Veracode DAST | downloaded results contain findings at or above the `veracode-dast-fail-on-severity` threshold | they contain none (a CLI exit 1 is accepted only alongside findings, which is how the CLI reports them) |
+
+Anything else — a Trivy exit 1 without findings in its report (for example a
+database download or registry error), a failed Veracode pipeline scan without
+qualifying findings, a ZAP plan error (exit 1), a missing or unparseable report, an
+unrecognised severity, a results file not produced by this run — is recorded
+as `error` and no credential is issued. The text logs remain embedded as
+evidence but never back a credential.
+
+Repository scans evaluate the recorded input CID, and only for the tree VBuild
+recorded. As each repository scanner's step begins (Trivy, the Trivy
+misconfiguration scan, the Veracode upload and the ReversingLabs archive), the
+action computes the working tree's CID the way VBuild computed the input CID
+(`scripts/scanned-tree-cid.sh`: the same `vbuild-cli cid compute ./` against a
+throwaway session, leaving out only `input-metadata.json`, which VBuild writes
+afterwards, and the action's own top-level `scan-results/` and `rl-*`
+directories). If the tree differs from the input CID, or cannot be identified,
+that scanner's result is an error and gets no credential. A repository that
+itself contains one of those paths therefore never gets repository
+credentials. With `cargo-vendor: true`, the license scan additionally reads the
+vendored dependency sources, which are not part of the input CID.
+
+Image scans first resolve
+`image` once to an immutable reference (`name@sha256:…`; an input pinned by
+digest keeps its digest) with docker, skopeo or crane, and every
+scanner scans that reference. The subject is an embedded image descriptor
+holding that manifest digest plus the digests Trivy observed. Trivy's report
+must list the manifest digest among its `RepoDigests`; a report without
+repository digests, or no Trivy report at all, leaves the image unconfirmed.
+The descriptor's CID identifies the descriptor, not the image bytes. A local image
+that was never pushed is identified by its config digest instead, which must
+equal the `ImageID` in Trivy's report and is re-checked after scanning. An
+image that cannot be resolved or confirmed gets no credentials. Web
+scans evaluate an embedded target descriptor: the ZAP target URL (with the
+sites ZAP reported), or the Veracode DAST webhook and analysis run ID.
+Policy thresholds are recorded in report metadata. Background Veracode DAST
+runs are marked pending and receive no completed-result credential.
+`scan-credentials-status.json` records issued, pending, and error outcomes.
+
+The action pins the generated VCO-117 VBuild runtime commit
+`42b9662f10cf35f45b7ed611182454c6d947c18a`, built from source commit
+`43528c632b35d4d0f53e06705490db72d4829fb1`. The pin keeps integration
+validation immutable. Update it to the reviewed VBuild release commit before
+releasing this change.
+
+Run `python3 -m unittest discover -s tests -v`; set `VBUILD_TEST_CLI` to a built
+`vbuild-cli` to include the native integration tests (image/report credentials and the scanned-tree CID).
+
 This repo contains three actions:
 
 | Action | Path | Purpose |
@@ -39,6 +120,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `attest` | Attest scan results with vbuild (requires TEE runner) | `false` |
 | `signer` | DID signer for vbuild attestation | `vcomp-notary` |
 | `artifact-name` | Name for the provenance artifact | `code-scan-provenance` |
+| `parent-jobs` | Job IDs in this run whose VBuild manifests this scan chains onto, such as the job that built the scanned image; their outputs become inputs of the scan (requires `attest: true`). With vbuild-action's `output-image` in that job, the built image and the scanned image are the same node | `''` |
 | `results-artifact-name` | Name for the scan results artifact | `scan-results` |
 | `license-scanning` | Enable license scanning (reports restricted/unknown licenses) | `false` |
 | `license-severity` | Severities for license scanning (UNKNOWN = unidentifiable) | `HIGH,CRITICAL,UNKNOWN` |
@@ -66,6 +148,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `zap-target` | URL of the running application to scan (required when `zap: true`) | `''` |
 | `zap-rules-file` | Optional path to a ZAP rules config file to tune alert severities | `''` |
 | `zap-version` | OWASP ZAP version to install | `2.16.1` |
+| `zap-fail-on-risk` | Lowest ZAP alert risk (`high`, `medium`, `low`, `informational`) that fails the build and the attested ZAP result. Empty reports alerts without failing on them. | `high` |
 | `zap-spider-max-duration` | Spider max duration in minutes for the ZAP baseline scan | `5` |
 
 ### Image scanning credentials
@@ -75,7 +158,7 @@ When `image` is set, the action authenticates to the registry to pull the image 
 - ReversingLabs scanning (requires the image to be exportable via `docker save` or `buildah push oci-archive`)
 - Veracode container scanning (uses registry API directly)
 
-For private registries, pass `registry-username`/`registry-password` inputs, or set `TRIVY_USERNAME`/`TRIVY_PASSWORD` as step-level env vars. The action uses these for `docker login` / `buildah login` before pulling, and Trivy reads `TRIVY_USERNAME`/`TRIVY_PASSWORD` natively.
+For private registries, pass `registry-username`/`registry-password` inputs, or set `TRIVY_USERNAME`/`TRIVY_PASSWORD` as step-level env vars. The action uses these for `docker login` / `buildah login` before pulling, and Trivy reads `TRIVY_USERNAME`/`TRIVY_PASSWORD` natively (variables you set take precedence over the inputs). The inputs are passed only to the steps that use them; they are not exported to later steps of the job.
 
 ### Outputs
 
@@ -84,6 +167,7 @@ For private registries, pass `registry-username`/`registry-password` inputs, or 
   - `trivy-results.sarif` — SARIF report (when `sarif: true`)
   - `security-scan-output.txt` — Trivy vulnerability output
   - `license-scan-output.txt` — license scan output (when `license-scanning: true`)
+  - `trivy-results.json`, `trivy-license-results.json`, `trivy-misconfig-results.json` — Trivy JSON reports backing the credentials (when `attest: true`)
   - `veracode-pipeline-results.json` — Veracode findings (when `veracode: true`, source scan)
   - `veracode-results.sarif` — Veracode SARIF (when `veracode: true`, source scan)
   - `veracode-container-results.json` — Veracode findings (when `veracode: true`, image scan)
@@ -98,7 +182,8 @@ The action fails (non-zero exit) if any enabled scanner reports high/critical fi
 - **Trivy**: fails on HIGH/CRITICAL vulnerabilities
 - **Veracode Pipeline Scan**: fails on Very High/High severity flaws
 - **Veracode Container Scan**: fails on high/critical severity findings
-- **ReversingLabs**: fails based on rl-secure policy (quality status)
+- **ReversingLabs**: fails when `rl-secure scan` does not complete (the policy quality status is reported in the summary and, with `attest: true`, decides the credential result)
+- **Errors**: an unrecognised severity, an unparseable result, or a Veracode DAST run whose results cannot be evaluated fails the action rather than passing
 
 ---
 

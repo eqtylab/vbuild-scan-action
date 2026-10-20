@@ -8,6 +8,32 @@ on:
   workflow_dispatch:
 
 jobs:
+  credentials-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+        with:
+          signer: soft-key
+          soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
+          output: unit-results
+          artifact-name: unit-credentials-provenance
+      - name: Exercise all scanner policies and native CLI integration
+        run: |
+          # GitHub's shared-action access downloads the private runtime without
+          # needing a cross-repository checkout token. Tests need the internal
+          # binary to create independent sessions, rather than the bound wrapper.
+          runtime="$(dirname "$RUNNER_WORKSPACE")/_actions/eqtylab/vbuild-action"
+          mapfile -t binaries < <(find "$runtime" -type f -path '*/dist/cli/vbuild-cli')
+          test "${#binaries[@]}" = 1
+          test -x "${binaries[0]}"
+          VBUILD_TEST_CLI="${binaries[0]}" python3 -m unittest discover -s tests -v
+      - name: Write unit test output for finalization
+        if: always()
+        run: |
+          mkdir -p unit-results
+          echo 'Credential integration tests executed' > unit-results/result.txt
+
   self-scan:
     runs-on: vbuild-staging
     permissions:
@@ -28,3 +54,126 @@ jobs:
           results-artifact-name: test-scan-results
           veracode: false
           rl-scanner: false
+
+  failing-scan:
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a deterministic failing scanner fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/scanner-fixture"
+          cat > "$RUNNER_TEMP/scanner-fixture/trivy" <<'PY'
+          #!/usr/bin/env python3
+          import json, sys
+          from pathlib import Path
+          args = sys.argv[1:]
+          if args == ['--version']:
+              print('Version: CI-fixture')
+              sys.exit(0)
+          if args[0] == 'convert':
+              print('Fixture: HIGH vulnerability (intentional test failure)')
+              sys.exit(0)
+          # Credentials accept a non-zero Trivy exit as "fail" only when the
+          # structured report lists findings at the configured severity.
+          path = Path(args[args.index('--output') + 1])
+          path.write_text(json.dumps({'SchemaVersion': 2, 'ArtifactName': '.', 'ArtifactType': 'filesystem',
+                                      'Results': [{'Target': 'fixture', 'Class': 'lang-pkgs',
+                                                   'Vulnerabilities': [{'VulnerabilityID': 'TEST-FAIL', 'Severity': 'HIGH'}]}]}))
+          sys.exit(1)
+          PY
+          chmod +x "$RUNNER_TEMP/scanner-fixture/trivy"
+          echo "$RUNNER_TEMP/scanner-fixture" >> "$GITHUB_PATH"
+      - name: Preserve a failing scan through the real notary and action post
+        id: scan
+        # Expect this step to fail, then assert its raw outcome below. Keeping
+        # this on the step lets the assertion make the PR check pass or fail.
+        continue-on-error: true
+        uses: ./
+        with:
+          attest: true
+          signer: vcomp-notary
+          install-trivy: false
+          sarif: false
+          license-scanning: false
+          cargo-vendor: false
+          artifact-name: test-failing-scan-provenance
+          results-artifact-name: test-failing-scan-results
+      - name: Assert the scan action failed
+        if: always()
+        env:
+          OUTCOME: ${{ steps.scan.outcome }}
+        run: test "$OUTCOME" = failure
+
+  multi-scan:
+    runs-on: vbuild-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan this repo with Trivy and the Veracode pipeline scan
+        uses: ./
+        with:
+          attest: true
+          install-trivy: true
+          signer: vcomp-notary
+          sarif: false
+          artifact-name: test-multi-scan-provenance
+          results-artifact-name: test-multi-scan-results
+          veracode: true
+          veracode-api-id: ${{ secrets.VERACODE_API_ID }}
+          veracode-api-key: ${{ secrets.VERACODE_API_KEY }}
+          # Pipeline scan severities; the inner quotes keep "Very High" one
+          # argument in the command the pipeline scan action builds.
+          veracode-severity: "'Very High,High'"
+          rl-scanner: false
+
+  check-credentials:
+    if: always()
+    needs: [self-scan, failing-scan, multi-scan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*scan-provenance-*'
+          path: manifests
+      - name: Verify real scan and failed-job evidence
+        run: |
+          npm install --prefix "$RUNNER_TEMP/verifier" @eqtylab/integrity-js@0.0.5 sigstore@4.1.0
+          node tests/check-scan-manifest.mjs \
+            manifests/test-scan-provenance-self-scan/vbuild-manifest.json \
+            "$RUNNER_TEMP/verifier/node_modules/@eqtylab/integrity-js" '' tee
+          node tests/check-scan-manifest.mjs \
+            manifests/test-failing-scan-provenance-failing-scan/vbuild-manifest.json \
+            "$RUNNER_TEMP/verifier/node_modules/@eqtylab/integrity-js" fail tee
+          node tests/check-scan-manifest.mjs \
+            manifests/test-multi-scan-provenance-multi-scan/vbuild-manifest.json \
+            "$RUNNER_TEMP/verifier/node_modules/@eqtylab/integrity-js" '' tee Trivy,Veracode
+      - name: Create viewer links for the verified manifests
+        run: |
+          python3 - <<'PY'
+          import base64, gzip, html
+          from pathlib import Path
+          viewer = 'https://vbuild-viewer-git-vco-117-scan-credentials-eqtylab.vercel.app/'
+          links = []
+          for path in sorted(Path('manifests').glob('*/vbuild-manifest.json')):
+              encoded = base64.urlsafe_b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode().rstrip('=')
+              url = viewer + '#manifest=' + encoded
+              links.append(f'<p><a href="{html.escape(url, quote=True)}">{html.escape(path.parent.name)}</a></p>')
+          assert len(links) == 3, 'Expected all three verified scan manifests'
+          Path('scan-viewer-links.html').write_text(
+              '<!doctype html><html lang="en"><meta charset="utf-8"><title>Verified scan manifests</title>'
+              '<h1>Open verified TEE scan manifests in viewer PR #18</h1>' + ''.join(links) + '</html>'
+          )
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-scan-viewer-links
+          path: scan-viewer-links.html
