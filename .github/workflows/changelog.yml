@@ -1,0 +1,37 @@
+name: Changelog
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    name: Check release changelog
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check script syntax
+        run: for f in scripts/check-changelog.sh scripts/release-notes.sh; do bash -n "$f"; done
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test release scripts
+        run: python3 -m unittest discover -s tests -p 'test_releases.py' -v
+
+      - name: Check release heading
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: ./scripts/check-changelog.sh "$RELEASE_TAG"

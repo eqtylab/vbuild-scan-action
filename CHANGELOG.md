@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
+
+### Added
+
+- Add changelog-based release preparation, version tags and GitHub releases for all three actions. The first release will be `v0.1.0`.
 
 - Start VBuild before scanners run and append signed `ComponentAttestation` / `EvaluationReportV1` credentials to its final manifest.
 - Register embedded, named scan reports as computation outputs, preserving failing scan results and excluding incomplete background analyses from completed claims.
@@ -13,3 +17,5 @@
 - Add `parent-jobs` to chain a scan onto earlier VBuild jobs in the run, so an image scan links to the job that built the image.
 - Register a scanned container image with asset type `Binary`, which the viewer recognizes, instead of `Container`, identified by its image ID alone (`{"imageId":…,"type":"OCIImage"}`, the bytes vbuild-action's `output-image` writes); its reference and digests move to its metadata. A scan chained with `parent-jobs` onto the job that built the image takes that job's image output as its input.
 - Pass inputs to run scripts through environment variables instead of interpolating them into the scripts, and stop exporting `registry-username`/`registry-password` to later steps through `GITHUB_ENV`.
+
+[Unreleased]: https://github.com/eqtylab/vbuild-scan-action/commits/master
