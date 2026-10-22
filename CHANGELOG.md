@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `veracode-severity` defaults to the set for the scan type: `'Very High,High'` for a pipeline (source) scan, `Critical,High` for a container scan. The old default, `Critical,High`, is a container set: a source scan that left it unset ran the pipeline scan with severities it does not recognise, so its Very High and High findings did not fail the build, and its Veracode credential was an error ("unrecognised pipeline scan severity 'Critical'"). An explicit value is used as given.
 - Start VBuild before scanners run and append signed `ComponentAttestation` / `EvaluationReportV1` credentials to its final manifest.
 - Register embedded, named scan reports as computation outputs, preserving failing scan results and excluding incomplete background analyses from completed claims.
 - Identify scanned container images with immutable OCI/config digests instead of attesting repository bytes as the image.

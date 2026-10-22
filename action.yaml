@@ -67,9 +67,9 @@ inputs:
     required: false
     default: 'false'
   veracode-severity:
-    description: 'Comma-separated Veracode severity levels that fail the build. Pipeline scans: "Very High, High, Medium, Low, Very Low". Container scans: "Critical, High, Medium". Note: the pipeline scan action interpolates this into a shell command, so a value containing a space must carry inner single quotes to survive word splitting, e.g. "''Very High,High''". The Critical,High default is a container severity set that pipeline scans reject.'
+    description: 'Comma-separated Veracode severity levels that fail the build. Pipeline scans: "Very High, High, Medium, Low, Very Low". Container scans: "Critical, High, Medium". Note: the pipeline scan action interpolates this into a shell command, so a value containing a space must carry inner single quotes to survive word splitting, e.g. "''Very High,High''". Empty (the default) picks the set for the scan type: "''Very High,High''" for a pipeline scan (no image), "Critical,High" for a container scan.'
     required: false
-    default: 'Critical,High'
+    default: ''
   veracode-baseline:
     description: 'Path to a Veracode pipeline scan results file whose findings are treated as known. Matching flaws are filtered out and only additional flaws fail the build.'
     required: false
@@ -525,6 +525,26 @@ runs:
         done
         rm -f scan-results/veracode-pipeline-results.json scan-results/veracode-pipeline-filtered-results.json scan-results/veracode-results.sarif scan-results/veracode-container-results.json
 
+    - name: Veracode - Resolve severity
+      id: veracode-severity
+      if: ${{ inputs.veracode == 'true' }}
+      shell: bash
+      env:
+        SEVERITY: ${{ inputs.veracode-severity }}
+        IMAGE: ${{ inputs.image }}
+      run: |
+        # Pipeline and container scans name their severities differently, so an
+        # unset input takes the High-and-above set of the scan that will run.
+        if [ -z "$SEVERITY" ]; then
+          if [ -n "$IMAGE" ]; then
+            SEVERITY="Critical,High"
+          else
+            SEVERITY="'Very High,High'"
+          fi
+        fi
+        echo "severity=$SEVERITY" >> "$GITHUB_OUTPUT"
+        echo "Veracode severities: $SEVERITY"
+
     - name: Veracode Pipeline Scan (source)
       id: veracode-package
       if: ${{ inputs.veracode == 'true' && inputs.image == '' }}
@@ -556,7 +576,7 @@ runs:
         vkey: ${{ inputs.veracode-api-key }}
         file: veracode-upload.zip
         fail_build: 'true'
-        fail_on_severity: ${{ inputs.veracode-severity }}
+        fail_on_severity: ${{ steps.veracode-severity.outputs.severity }}
         baseline_file: ${{ inputs.veracode-baseline }}
       continue-on-error: true
 
@@ -605,7 +625,7 @@ runs:
       if: ${{ inputs.veracode == 'true' && inputs.image != '' }}
       shell: bash
       env:
-        SEVERITIES: ${{ inputs.veracode-severity }}
+        SEVERITIES: ${{ steps.veracode-severity.outputs.severity }}
       run: |
         # VERACODE_CONTAINER_EXIT_CODE: 0 = no findings at the severities,
         # 1 = findings, 2 = the results could not be evaluated (never a pass).
@@ -1403,7 +1423,7 @@ runs:
         SCAN_VERACODE: ${{ inputs.veracode }}
         SCAN_VERACODE_OUTCOME: ${{ inputs.image == '' && steps.veracode-pipeline.outcome || steps.veracode-container.outcome }}
         SCAN_VERACODE_EXECUTION_OUTCOME: ${{ inputs.image == '' && steps.veracode-pipeline.outcome || steps.veracode-container-scan.outcome }}
-        SCAN_VERACODE_SEVERITY: ${{ inputs.veracode-severity }}
+        SCAN_VERACODE_SEVERITY: ${{ steps.veracode-severity.outputs.severity }}
         SCAN_VERACODE_BASELINE: ${{ inputs.veracode-baseline }}
         SCAN_RL: ${{ inputs.rl-scanner }}
         SCAN_RL_OUTCOME: ${{ steps.rl-scan.outcome }}

@@ -126,9 +126,8 @@ jobs:
           veracode: true
           veracode-api-id: ${{ secrets.VERACODE_API_ID }}
           veracode-api-key: ${{ secrets.VERACODE_API_KEY }}
-          # Pipeline scan severities; the inner quotes keep "Very High" one
-          # argument in the command the pipeline scan action builds.
-          veracode-severity: "'Very High,High'"
+          # No veracode-severity: a source scan must get the pipeline set
+          # ('Very High,High') by default, not the container set.
           rl-scanner: false
 
   check-credentials:

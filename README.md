@@ -135,7 +135,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `misconfig` | Enable Trivy misconfiguration scanning (Helm, Dockerfile, Terraform, etc.) — filesystem scans only | `false` |
 | `exclude-dirs` | Space-separated directories to exclude from Veracode and ReversingLabs source zips | `''` |
 | `veracode` | Enable Veracode scanning (pipeline scan for source, container scan for images) | `false` |
-| `veracode-severity` | Severities that fail the build. Pipeline: `Very High, High, Medium, Low, Very Low`. Container: `Critical, High, Medium`. A value containing a space needs inner single quotes to survive the pipeline scan action's shell interpolation, e.g. `"'Very High,High'"`. The default is a container severity set that pipeline scans reject. | `Critical,High` |
+| `veracode-severity` | Severities that fail the build. Pipeline: `Very High, High, Medium, Low, Very Low`. Container: `Critical, High, Medium`. A value containing a space needs inner single quotes to survive the pipeline scan action's shell interpolation, e.g. `"'Very High,High'"`. Empty picks the set for the scan type: `'Very High,High'` for a pipeline scan (no `image`), `Critical,High` for a container scan. | `''` |
 | `veracode-baseline` | Path to a pipeline scan results file whose findings are treated as known. Matching flaws are filtered out and only additional flaws fail the build. | `''` |
 | `veracode-api-id` | Veracode API ID | `''` |
 | `veracode-api-key` | Veracode API Key | `''` |
