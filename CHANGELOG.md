@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-10-28
+
 ### Changed
 
 - Update vbuild-action from development runtime `42b9662f10cf35f45b7ed611182454c6d947c18a` to release `v0.16.0`.
@@ -23,4 +25,5 @@
 - Register a scanned container image with asset type `Binary`, which the viewer recognizes, instead of `Container`, identified by its image ID alone (`{"imageId":…,"type":"OCIImage"}`, the bytes vbuild-action's `output-image` writes); its reference and digests move to its metadata. A scan chained with `parent-jobs` onto the job that built the image takes that job's image output as its input.
 - Pass inputs to run scripts through environment variables instead of interpolating them into the scripts, and stop exporting `registry-username`/`registry-password` to later steps through `GITHUB_ENV`.
 
-[Unreleased]: https://github.com/eqtylab/vbuild-scan-action/commits/master
+[Unreleased]: https://github.com/eqtylab/vbuild-scan-action/compare/v0.1.0...master
+[0.1.0]: https://github.com/eqtylab/vbuild-scan-action/releases/tag/v0.1.0
