@@ -23,10 +23,7 @@ the minor version while the major version is zero.
 
 ## Releasing
 
-Before the first release, replace the development VBuild runtime pin in
-`action.yaml` and `.github/workflows/test.yaml` with a reviewed vbuild-action
-release that includes scan credentials. The current pin and its source are
-documented in the README. Confirm that Test scan action passes on `master`.
+Confirm that Test scan action passes on `master` before preparing a release.
 
 Stable releases use the same two-step process as vbuild-action:
 

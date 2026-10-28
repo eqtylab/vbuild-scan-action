@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+      - uses: eqtylab/vbuild-action@v0.16.0
         with:
           signer: soft-key
           soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
@@ -126,9 +126,8 @@ jobs:
           veracode: true
           veracode-api-id: ${{ secrets.VERACODE_API_ID }}
           veracode-api-key: ${{ secrets.VERACODE_API_KEY }}
-          # Pipeline scan severities; the inner quotes keep "Very High" one
-          # argument in the command the pipeline scan action builds.
-          veracode-severity: "'Very High,High'"
+          # No veracode-severity: a source scan must get the pipeline set
+          # ('Very High,High') by default, not the container set.
           rl-scanner: false
 
   check-credentials:
