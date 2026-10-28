@@ -2,6 +2,14 @@
 
 A reusable GitHub Action for security, compliance, and license scanning with optional TEE-attested provenance via [vbuild](https://github.com/eqtylab/vbuild).
 
+## Versions
+
+The planned first release is `v0.1.0`. Once published, pin all three actions to
+that full version, for example `eqtylab/vbuild-scan-action@v0.1.0` or
+`eqtylab/vbuild-scan-action/verify@v0.1.0`. Until then, `master` tracks unreleased
+work, and existing `@master` references continue to work after releases are
+introduced. See [CONTRIBUTING.md](CONTRIBUTING.md#releasing) for the release process.
+
 ## Scan credentials
 
 With `attest: true`, VBuild initializes before scanning and finalizes in its post
@@ -74,11 +82,8 @@ Policy thresholds are recorded in report metadata. Background Veracode DAST
 runs are marked pending and receive no completed-result credential.
 `scan-credentials-status.json` records issued, pending, and error outcomes.
 
-The action pins the generated VCO-117 VBuild runtime commit
-`42b9662f10cf35f45b7ed611182454c6d947c18a`, built from source commit
-`43528c632b35d4d0f53e06705490db72d4829fb1`. The pin keeps integration
-validation immutable. Update it to the reviewed VBuild release commit before
-releasing this change.
+The action uses vbuild-action `v0.16.0`, which includes the session-bound CLI
+and scan credential support.
 
 Run `python3 -m unittest discover -s tests -v`; set `VBUILD_TEST_CLI` to a built
 `vbuild-cli` to include the native integration tests (image/report credentials and the scanned-tree CID).
@@ -87,9 +92,9 @@ This repo contains three actions:
 
 | Action | Path | Purpose |
 |--------|------|---------|
-| **Scan** | `eqtylab/vbuild-code-scanning@master` | Trivy, Veracode, and ReversingLabs scanning |
-| **Cosign Attest** | `eqtylab/vbuild-code-scanning/cosign-attest@master` | Sign and attest scan results to a container image |
-| **Verify** | `eqtylab/vbuild-code-scanning/verify@master` | Verify all attestations on a container image |
+| **Scan** | `eqtylab/vbuild-scan-action@master` | Trivy, Veracode, and ReversingLabs scanning |
+| **Cosign Attest** | `eqtylab/vbuild-scan-action/cosign-attest@master` | Sign and attest scan results to a container image |
+| **Verify** | `eqtylab/vbuild-scan-action/verify@master` | Verify all attestations on a container image |
 
 ## Scan Action
 
@@ -98,7 +103,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 ### Usage
 
 ```yaml
-- uses: eqtylab/vbuild-code-scanning@master
+- uses: eqtylab/vbuild-scan-action@master
   with:
     sarif: true
     attest: true        # vbuild TEE attestation (requires vbuild runner)
@@ -194,7 +199,7 @@ Signs a container image and attests scan results using [cosign](https://github.c
 ### Usage
 
 ```yaml
-- uses: eqtylab/vbuild-code-scanning/cosign-attest@master
+- uses: eqtylab/vbuild-scan-action/cosign-attest@master
   with:
     image: ghcr.io/eqtylab/my-service:sha-abc1234
     scan-results-path: scan-results
@@ -242,7 +247,7 @@ jobs:
       - run: make image.all
 
       - name: Scan local image
-        uses: eqtylab/vbuild-code-scanning@master
+        uses: eqtylab/vbuild-scan-action@master
         with:
           image: my-service
           sarif: true
@@ -271,7 +276,7 @@ jobs:
       - name: Log in to registry
         run: echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-      - uses: eqtylab/vbuild-code-scanning/cosign-attest@master
+      - uses: eqtylab/vbuild-scan-action/cosign-attest@master
         with:
           image: ghcr.io/eqtylab/my-service:${{ needs.build-scan-push.outputs.image_tag }}
           vbuild-manifest: provenance/vbuild-manifest.json
@@ -286,7 +291,7 @@ Verifies cosign signature and all scan attestations on a container image. Use th
 ### Usage
 
 ```yaml
-- uses: eqtylab/vbuild-code-scanning/verify@master
+- uses: eqtylab/vbuild-scan-action/verify@master
   with:
     image: ghcr.io/eqtylab/my-service:sha-abc1234
 ```
@@ -318,7 +323,7 @@ jobs:
       id-token: write
     steps:
       - name: Verify all attestations
-        uses: eqtylab/vbuild-code-scanning/verify@master
+        uses: eqtylab/vbuild-scan-action/verify@master
         with:
           image: ghcr.io/eqtylab/my-service:1.2.3
 
@@ -329,7 +334,7 @@ jobs:
 To skip specific verifications (e.g., if ReversingLabs wasn't used):
 
 ```yaml
-- uses: eqtylab/vbuild-code-scanning/verify@master
+- uses: eqtylab/vbuild-scan-action/verify@master
   with:
     image: ghcr.io/eqtylab/my-service:1.2.3
     verify-rl: false

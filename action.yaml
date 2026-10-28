@@ -164,7 +164,7 @@ runs:
     - name: Initialize VBuild provenance
       id: vbuild
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@42b9662f10cf35f45b7ed611182454c6d947c18a
+      uses: eqtylab/vbuild-action@v0.16.0
       with:
         output: 'scan-results/'
         embedded-output-blobs: |

@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
+
+### Changed
+
+- Update vbuild-action from development runtime `42b9662f10cf35f45b7ed611182454c6d947c18a` to release `v0.16.0`.
+
+### Added
+
+- Add changelog-based release preparation, version tags and GitHub releases for all three actions. The first release will be `v0.1.0`.
 
 - `veracode-severity` defaults to the set for the scan type: `'Very High,High'` for a pipeline (source) scan, `Critical,High` for a container scan. The old default, `Critical,High`, is a container set: a source scan that left it unset ran the pipeline scan with severities it does not recognise, so its Very High and High findings did not fail the build, and its Veracode credential was an error ("unrecognised pipeline scan severity 'Critical'"). An explicit value is used as given.
 - Start VBuild before scanners run and append signed `ComponentAttestation` / `EvaluationReportV1` credentials to its final manifest.
@@ -14,3 +22,5 @@
 - Add `parent-jobs` to chain a scan onto earlier VBuild jobs in the run, so an image scan links to the job that built the image.
 - Register a scanned container image with asset type `Binary`, which the viewer recognizes, instead of `Container`, identified by its image ID alone (`{"imageId":…,"type":"OCIImage"}`, the bytes vbuild-action's `output-image` writes); its reference and digests move to its metadata. A scan chained with `parent-jobs` onto the job that built the image takes that job's image output as its input.
 - Pass inputs to run scripts through environment variables instead of interpolating them into the scripts, and stop exporting `registry-username`/`registry-password` to later steps through `GITHUB_ENV`.
+
+[Unreleased]: https://github.com/eqtylab/vbuild-scan-action/commits/master
