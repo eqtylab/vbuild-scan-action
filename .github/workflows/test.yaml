@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-action@v0.16.0
+      - uses: eqtylab/vbuild-action@v0.17.0
         with:
           signer: soft-key
           soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'
@@ -24,7 +24,7 @@ jobs:
           # needing a cross-repository checkout token. Tests need the internal
           # binary to create independent sessions, rather than the bound wrapper.
           runtime="$(dirname "$RUNNER_WORKSPACE")/_actions/eqtylab/vbuild-action"
-          mapfile -t binaries < <(find "$runtime" -type f -path '*/dist/cli/vbuild-cli')
+          mapfile -t binaries < <(find "$runtime" -type f -path '*/dist/cli/vbuild')
           test "${#binaries[@]}" = 1
           test -x "${binaries[0]}"
           VBUILD_TEST_CLI="${binaries[0]}" python3 -m unittest discover -s tests -v

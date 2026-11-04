@@ -5,7 +5,7 @@ point directly at source commits; there is no build step or generated branch.
 All three actions share the same version.
 
 Run the tests with `python3 -m unittest discover -s tests -v`. Set
-`VBUILD_TEST_CLI` to a built `vbuild-cli` to include the native integration tests.
+`VBUILD_TEST_CLI` to a built `vbuild` binary to include the native integration tests.
 [Test scan action](.github/workflows/test.yaml) also checks real TEE credentials.
 
 ## Changelog

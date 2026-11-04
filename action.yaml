@@ -26,6 +26,10 @@ inputs:
     description: 'Comma/newline-separated job IDs in this run whose VBuild manifests this scan chains onto (passed to vbuild-action). Their final outputs become inputs of the scan computation, for example the job that built the image being scanned. Requires attest: true.'
     required: false
     default: ''
+  cosign:
+    description: 'Attest the scan results and this job''s VBuild manifest to `image` with cosign, signed through the runner notary with this job''s key (vbuild-action `cosign-image`; the image itself is not signed). Writes the Trivy SARIF report even without `sarif: true`. Needs `image`, `attest: true`, `packages: write` and a registry login in ~/.docker/config.json before this step.'
+    required: false
+    default: 'false'
   results-artifact-name:
     description: 'Name for the scan results artifact'
     required: false
@@ -161,10 +165,16 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Check cosign inputs
+      if: ${{ inputs.cosign == 'true' && (inputs.attest != 'true' || inputs.image == '') }}
+      shell: bash
+      run: |
+        echo "::error::cosign: true needs attest: true and an image."
+        exit 1
     - name: Initialize VBuild provenance
       id: vbuild
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@v0.16.0
+      uses: eqtylab/vbuild-action@v0.17.0
       with:
         output: 'scan-results/'
         embedded-output-blobs: |
@@ -191,6 +201,14 @@ runs:
         signer: ${{ inputs.signer }}
         artifact-name: ${{ inputs.artifact-name }}
         parent-jobs: ${{ inputs.parent-jobs }}
+        cosign-image: ${{ inputs.cosign == 'true' && inputs.image || '' }}
+        cosign-sign: 'false'
+        # Same predicate types as cosign-attest; files a scan didn't write are skipped.
+        cosign-attestations: |
+          ${{ inputs.cosign == 'true' && 'https://eqtylab.io/trivy/image-scan/v1=scan-results/trivy-results.sarif' || '' }}
+          ${{ inputs.cosign == 'true' && 'https://veracode.com/scan/v1=scan-results/veracode-container-results.json' || '' }}
+          ${{ inputs.cosign == 'true' && 'https://reversinglabs.com/spectra/v1=scan-results/rl-results.json' || '' }}
+          ${{ inputs.cosign == 'true' && 'https://reversinglabs.com/spectra/sarif/v1=scan-results/rl-results.sarif' || '' }}
         slsa-provenance: true
         sigstore: true
 
@@ -295,7 +313,7 @@ runs:
         IMAGE_REF: ${{ steps.image.outputs.ref || inputs.image }}
         VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
         EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
-        SARIF: ${{ inputs.sarif }}
+        SARIF: ${{ inputs.sarif == 'true' || inputs.cosign == 'true' }}
         ATTEST: ${{ inputs.attest }}
         VULN_SEVERITY: ${{ inputs.trivy-severity }}
         CARGO_VENDOR: ${{ inputs.cargo-vendor }}

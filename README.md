@@ -82,11 +82,11 @@ Policy thresholds are recorded in report metadata. Background Veracode DAST
 runs are marked pending and receive no completed-result credential.
 `scan-credentials-status.json` records issued, pending, and error outcomes.
 
-The action uses vbuild-action `v0.16.0`, which includes the session-bound CLI
+The action uses vbuild-action `v0.17.0`, which includes the session-bound CLI
 and scan credential support.
 
 Run `python3 -m unittest discover -s tests -v`; set `VBUILD_TEST_CLI` to a built
-`vbuild-cli` to include the native integration tests (image/report credentials and the scanned-tree CID).
+`vbuild` binary (vbuild-action's `dist/cli/vbuild`) to include the native integration tests (image/report credentials and the scanned-tree CID).
 
 This repo contains three actions:
 
@@ -126,6 +126,7 @@ Runs Trivy vulnerability scanning with optional Veracode SAST/container scanning
 | `signer` | DID signer for vbuild attestation | `vcomp-notary` |
 | `artifact-name` | Name for the provenance artifact | `code-scan-provenance` |
 | `parent-jobs` | Job IDs in this run whose VBuild manifests this scan chains onto, such as the job that built the scanned image; their outputs become inputs of the scan (requires `attest: true`). With vbuild-action's `output-image` in that job, the built image and the scanned image are the same node | `''` |
+| `cosign` | Attest the scan results and this job's VBuild manifest to `image` with cosign, signed through the runner notary with this job's key; the image itself is not signed. Writes the Trivy SARIF report even without `sarif: true`. Needs `image`, `attest: true`, `packages: write` and a registry login in `~/.docker/config.json` before this step. The tag is resolved when the job ends; pass a digest reference to bind exactly the scanned image. Nothing is written to the public Rekor log, so verify with cosign's `--insecure-ignore-tlog=true`. The manifest uses vbuild-action's `https://eqtylab.io/vbuild/manifest/v1` type, and the `verify` action can't check these attestations yet: it only verifies keyless signatures | `false` |
 | `results-artifact-name` | Name for the scan results artifact | `scan-results` |
 | `license-scanning` | Enable license scanning (reports restricted/unknown licenses) | `false` |
 | `license-severity` | Severities for license scanning (UNKNOWN = unidentifiable) | `HIGH,CRITICAL,UNKNOWN` |
