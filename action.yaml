@@ -27,7 +27,7 @@ inputs:
     required: false
     default: ''
   cosign:
-    description: 'Attest the scan results and this job''s VBuild manifest to `image` with cosign, signed through the runner notary with this job''s key (vbuild-action `cosign-image`; the image itself is not signed). Needs `image`, `attest: true`, `packages: write` and a registry login in ~/.docker/config.json before this step.'
+    description: 'Attest the scan results and this job''s VBuild manifest to `image` with cosign, signed through the runner notary with this job''s key (vbuild-action `cosign-image`; the image itself is not signed). Writes the Trivy SARIF report even without `sarif: true`. Needs `image`, `attest: true`, `packages: write` and a registry login in ~/.docker/config.json before this step.'
     required: false
     default: 'false'
   results-artifact-name:
@@ -165,6 +165,12 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Check cosign inputs
+      if: ${{ inputs.cosign == 'true' && (inputs.attest != 'true' || inputs.image == '') }}
+      shell: bash
+      run: |
+        echo "::error::cosign: true needs attest: true and an image."
+        exit 1
     - name: Initialize VBuild provenance
       id: vbuild
       if: ${{ inputs.attest == 'true' }}
@@ -307,7 +313,7 @@ runs:
         IMAGE_REF: ${{ steps.image.outputs.ref || inputs.image }}
         VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
         EXCLUDE_DIRS: ${{ inputs.exclude-dirs }}
-        SARIF: ${{ inputs.sarif }}
+        SARIF: ${{ inputs.sarif == 'true' || inputs.cosign == 'true' }}
         ATTEST: ${{ inputs.attest }}
         VULN_SEVERITY: ${{ inputs.trivy-severity }}
         CARGO_VENDOR: ${{ inputs.cargo-vendor }}
