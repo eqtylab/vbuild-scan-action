@@ -86,7 +86,7 @@ The action uses vbuild-action `v0.17.0`, which includes the session-bound CLI
 and scan credential support.
 
 Run `python3 -m unittest discover -s tests -v`; set `VBUILD_TEST_CLI` to a built
-`vbuild-cli` to include the native integration tests (image/report credentials and the scanned-tree CID).
+`vbuild` binary (vbuild-action's `dist/cli/vbuild`) to include the native integration tests (image/report credentials and the scanned-tree CID).
 
 This repo contains three actions:
 
