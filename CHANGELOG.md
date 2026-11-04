@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-04
+
 ### Added
 
 - `cosign: true` attests an image scan's results and its VBuild manifest to the scanned image with cosign, signed through the runner notary with the job's own key (vbuild-action `cosign-image`), so no OIDC token or Fulcio certificate is involved. It writes the Trivy SARIF report even without `sarif: true`, and fails early without `attest: true` and an image. The `verify` action can't check these attestations yet.
@@ -33,5 +35,6 @@
 - Register a scanned container image with asset type `Binary`, which the viewer recognizes, instead of `Container`, identified by its image ID alone (`{"imageId":…,"type":"OCIImage"}`, the bytes vbuild-action's `output-image` writes); its reference and digests move to its metadata. A scan chained with `parent-jobs` onto the job that built the image takes that job's image output as its input.
 - Pass inputs to run scripts through environment variables instead of interpolating them into the scripts, and stop exporting `registry-username`/`registry-password` to later steps through `GITHUB_ENV`.
 
-[Unreleased]: https://github.com/eqtylab/vbuild-scan-action/compare/v0.1.0...master
+[Unreleased]: https://github.com/eqtylab/vbuild-scan-action/compare/v0.2.0...master
+[0.2.0]: https://github.com/eqtylab/vbuild-scan-action/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/eqtylab/vbuild-scan-action/releases/tag/v0.1.0
