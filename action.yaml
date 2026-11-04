@@ -174,7 +174,7 @@ runs:
     - name: Initialize VBuild provenance
       id: vbuild
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@build/vco-305-notary-cosign # TEMP: until vbuild-action releases cosign-image
+      uses: eqtylab/vbuild-action@v0.17.0
       with:
         output: 'scan-results/'
         embedded-output-blobs: |
