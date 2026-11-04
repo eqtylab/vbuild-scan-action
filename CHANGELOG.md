@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `cosign: true` attests an image scan's results and its VBuild manifest to the scanned image with cosign, signed through the runner notary with the job's own key (vbuild-action `cosign-image`), so no OIDC token or Fulcio certificate is involved. It replaces the keyless `cosign-attest` action for image scans.
+
 ## [0.1.0] - 2026-10-28
 
 ### Changed
