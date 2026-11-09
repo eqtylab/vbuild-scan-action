@@ -249,6 +249,33 @@ class ClaimsTest(unittest.TestCase):
                              [("trivy", "error"), ("trivy-license", "error"), ("veracode-dast", "error")])
             self.assertFalse(calls.exists() and any("subject" in json.loads(line) for line in calls.read_text().splitlines()))
 
+    def test_file_cid_matches_vbuild_cli(self):
+        # BLAKE3 test vector, and an image node CID from a real vbuild manifest.
+        self.assertEqual(claims.blake3(b"").hex(), "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+        descriptor = b'{"imageId":"sha256:5c76682d3418b62c8153a25c8b1c1f612bb7d3e0c08c775882416e30aa044343","type":"OCIImage"}'
+        self.assertEqual(claims.file_cid(descriptor), "bafkr4iaq3ovrsb2onbnbk6b6fahlwzmkelvghxfnaimlon65nebcqhmtqq")
+
+    def test_image_from_a_parent_build_is_not_described_again(self):
+        digest = "sha256:" + "b" * 64
+        identity = '{"imageId":"sha256:' + "c" * 64 + '","type":"OCIImage"}'
+        image_cid = claims.file_cid(identity.encode())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            reports = root / "scan-results"
+            reports.mkdir()
+            cli, calls = self.fake_cli(root)
+            env = {**os.environ, "VBUILD_CLI": str(cli), "VBUILD_INPUT_CID": "repo-cid", "RUNNER_TEMP": temp,
+                   "VBUILD_PARENT_OUTPUT_CIDS": "other-cid," + image_cid,
+                   "SCAN_IMAGE": "example.test/image:tag", "SCAN_IMAGE_REF": "example.test/image@" + digest,
+                   "SCAN_IMAGE_DIGEST": digest, "SCAN_TRIVY_OUTCOME": "success", "TRIVY_SCAN_EXIT_CODE": "0"}
+            (reports / "trivy-results.json").write_text(json.dumps({"SchemaVersion": 2, "Metadata": {"RepoDigests": ["example.test/image@" + digest], "ImageID": "sha256:" + "c" * 64}}))
+            self.assertEqual(claims.issue(env, reports), 0)
+            entries = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertFalse(any(e["args"][0] == "input" for e in entries))
+            self.assertEqual(next(e["subject"] for e in entries if "subject" in e)["id"], "urn:cid:" + image_cid)
+            report = next(e["metadata"] for e in entries if e["args"][0] == "output")
+            self.assertEqual(report["imageManifestDigest"], digest)
+
     def test_image_subject_uses_the_resolved_digest(self):
         digest = "sha256:" + "b" * 64
         with tempfile.TemporaryDirectory() as temp:

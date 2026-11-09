@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Scanner-specific claims; VBuild handles hashing, signing, and registration."""
+import base64
 import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -28,6 +30,45 @@ SCANNED_TREES = {"trivy": "SCAN_TREE_CID_TRIVY", "trivy-license": "SCAN_TREE_CID
 
 class Unverified(Exception):
     """The scan finished, but its report cannot establish a result."""
+
+
+IV = (0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
+PERM = (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+CHUNK_START, CHUNK_END, ROOT = 1, 2, 8
+M = 0xFFFFFFFF
+
+def g(v, a, b, c, d, x, y):
+    v[a] = (v[a] + v[b] + x) & M; v[d] ^= v[a]; v[d] = ((v[d] >> 16) | (v[d] << 16)) & M
+    v[c] = (v[c] + v[d]) & M; v[b] ^= v[c]; v[b] = ((v[b] >> 12) | (v[b] << 20)) & M
+    v[a] = (v[a] + v[b] + y) & M; v[d] ^= v[a]; v[d] = ((v[d] >> 8) | (v[d] << 24)) & M
+    v[c] = (v[c] + v[d]) & M; v[b] ^= v[c]; v[b] = ((v[b] >> 7) | (v[b] << 25)) & M
+
+def compress(cv, block, length, flags):
+    m = list(struct.unpack("<16I", block))
+    v = list(cv) + list(IV[:4]) + [0, 0, length, flags]
+    for r in range(7):
+        g(v, 0, 4, 8, 12, m[0], m[1]); g(v, 1, 5, 9, 13, m[2], m[3])
+        g(v, 2, 6, 10, 14, m[4], m[5]); g(v, 3, 7, 11, 15, m[6], m[7])
+        g(v, 0, 5, 10, 15, m[8], m[9]); g(v, 1, 6, 11, 12, m[10], m[11])
+        g(v, 2, 7, 8, 13, m[12], m[13]); g(v, 3, 4, 9, 14, m[14], m[15])
+        m = [m[i] for i in PERM]
+    return [v[i] ^ v[i + 8] for i in range(8)]
+
+def blake3(data):
+    # BLAKE3 for one chunk, enough for an image descriptor; vbuild-cli's
+    # workflow interface does not expose `cid compute`.
+    assert len(data) <= 1024, "single-chunk inputs only"
+    blocks = [data[i:i + 64] for i in range(0, len(data), 64)] or [b""]
+    cv = IV
+    for i, block in enumerate(blocks):
+        flags = (CHUNK_START if i == 0 else 0) | (CHUNK_END | ROOT if i == len(blocks) - 1 else 0)
+        cv = compress(cv, block.ljust(64, b"\0"), len(block), flags)
+    return struct.pack("<8I", *cv)
+
+def file_cid(data):
+    """The CID vbuild-cli gives a small file: CIDv1, raw codec, BLAKE3, base32."""
+    raw = bytes([0x01, 0x55, 0x1E, 0x20]) + blake3(data)
+    return "b" + base64.b32encode(raw).decode().lower().rstrip("=")
 
 
 def enabled(env, name):
@@ -328,7 +369,13 @@ def issue(env=os.environ, directory=Path("scan-results")):
         if env.get("SCAN_IMAGE"):
             try:
                 identity, details = image_descriptor(env, directory)
-                image_subject = register("image", identity, details["reference"], "Binary", details)
+                image_cid = file_cid(json.dumps(identity, separators=(",", ":")).encode())
+                # A parent build job already registered and described this
+                # image; describing it again gives its node a second record.
+                if image_cid in env.get("VBUILD_PARENT_OUTPUT_CIDS", "").split(","):
+                    image_subject = image_cid
+                else:
+                    image_subject = register("image", identity, details["reference"], "Binary", details)
             except (OSError, ValueError, RuntimeError, Unverified, subprocess.SubprocessError) as error:
                 status.append({"scanner": "image-subject", "status": "error", "reason": str(error)})
                 failed = True
@@ -366,6 +413,8 @@ def issue(env=os.environ, directory=Path("scan-results")):
                     metadata["exitCode"] = env.get(code_name)
                 if about_image:
                     metadata["image"] = env.get("SCAN_IMAGE_REF") or env["SCAN_IMAGE"]
+                    if details["manifestDigest"]:
+                        metadata["imageManifestDigest"] = details["manifestDigest"]
                 report_cid = run("output", "add", report, "--metadata", write("metadata.json", metadata))
                 component = {"type": "EvaluationReportV1", "producer": producer, "result": result, "report": "urn:cid:" + report_cid}
                 version_key = (producer, report) if producer == "OWASP ZAP" else producer
