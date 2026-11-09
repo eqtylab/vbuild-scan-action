@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `cosign: true` signs keyless by default, so the attestations name the
+  repository and workflow and the `verify` action can check them; the job
+  needs `id-token: write`. `cosign-signer: notary` keeps the notary key.
+
 ## [0.2.0] - 2026-11-04
 
 ### Added
