@@ -178,7 +178,7 @@ runs:
     - name: Initialize VBuild provenance
       id: vbuild
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@build/cosign-keyless # TEMP: until vbuild-action cosign-signer is released
+      uses: eqtylab/vbuild-action@v0.18.0
       with:
         output: 'scan-results/'
         embedded-output-blobs: |

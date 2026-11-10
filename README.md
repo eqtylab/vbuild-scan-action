@@ -82,8 +82,8 @@ Policy thresholds are recorded in report metadata. Background Veracode DAST
 runs are marked pending and receive no completed-result credential.
 `scan-credentials-status.json` records issued, pending, and error outcomes.
 
-The action uses vbuild-action `v0.17.0`, which includes the session-bound CLI
-and scan credential support.
+The action uses vbuild-action `v0.18.0`, which includes the session-bound CLI,
+scan credential support, keyless cosign signing and `parent-output-cids`.
 
 Run `python3 -m unittest discover -s tests -v`; set `VBUILD_TEST_CLI` to a built
 `vbuild` binary (vbuild-action's `dist/cli/vbuild`) to include the native integration tests (image/report credentials and the scanned-tree CID).
