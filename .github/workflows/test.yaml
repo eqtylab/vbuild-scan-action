@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: eqtylab/vbuild-action@v0.17.0
+      - uses: eqtylab/vbuild-action@v0.18.0
         with:
           signer: soft-key
           soft-key: '3f1c2e5a9b7d4c6f8a2e9d1b0c4a5f7e6d8b9a0c1e2f3a4b5c6d7e8f90123456'

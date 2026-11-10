@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `cosign: true` signs keyless by default, so the attestations name the
+  repository and workflow and the `verify` action can check them; the job
+  needs `id-token: write`. `cosign-signer: notary` keeps the notary key.
+- Uses vbuild-action `v0.18.0`.
+
+### Fixed
+
+- An image scan chained with `parent-jobs` onto the job that built the image no
+  longer describes the image a second time. The image's node keeps the build's
+  single metadata record, so viewers no longer show one of two differing names.
+  The scan's resolved manifest digest moves to its report's metadata
+  (`imageManifestDigest`). Needs vbuild-action's `parent-output-cids` output.
+
 ## [0.2.0] - 2026-11-04
 
 ### Added

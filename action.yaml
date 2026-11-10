@@ -27,9 +27,13 @@ inputs:
     required: false
     default: ''
   cosign:
-    description: 'Attest the scan results and this job''s VBuild manifest to `image` with cosign, signed through the runner notary with this job''s key (vbuild-action `cosign-image`; the image itself is not signed). Writes the Trivy SARIF report even without `sarif: true`. Needs `image`, `attest: true`, `packages: write` and a registry login in ~/.docker/config.json before this step.'
+    description: 'Attest the scan results and this job''s VBuild manifest to `image` with cosign, signed as `cosign-signer` says (vbuild-action `cosign-image`; the image itself is not signed). Writes the Trivy SARIF report even without `sarif: true`. Needs `image`, `attest: true`, `packages: write` and a registry login in ~/.docker/config.json before this step.'
     required: false
     default: 'false'
+  cosign-signer:
+    description: 'How `cosign` signs (vbuild-action `cosign-signer`). keyless: a Sigstore certificate for the job''s GitHub identity, uploaded to the public Rekor log; needs `id-token: write`. notary: this job''s notary key, off Rekor.'
+    required: false
+    default: 'keyless'
   results-artifact-name:
     description: 'Name for the scan results artifact'
     required: false
@@ -174,7 +178,7 @@ runs:
     - name: Initialize VBuild provenance
       id: vbuild
       if: ${{ inputs.attest == 'true' }}
-      uses: eqtylab/vbuild-action@v0.17.0
+      uses: eqtylab/vbuild-action@v0.18.0
       with:
         output: 'scan-results/'
         embedded-output-blobs: |
@@ -203,6 +207,7 @@ runs:
         parent-jobs: ${{ inputs.parent-jobs }}
         cosign-image: ${{ inputs.cosign == 'true' && inputs.image || '' }}
         cosign-sign: 'false'
+        cosign-signer: ${{ inputs.cosign-signer }}
         # Same predicate types as cosign-attest; files a scan didn't write are skipped.
         cosign-attestations: |
           ${{ inputs.cosign == 'true' && 'https://eqtylab.io/trivy/image-scan/v1=scan-results/trivy-results.sarif' || '' }}
@@ -1427,6 +1432,7 @@ runs:
       env:
         VBUILD_CLI: ${{ steps.vbuild.outputs.vbuild-cli }}
         VBUILD_INPUT_CID: ${{ steps.vbuild.outputs.input-cid }}
+        VBUILD_PARENT_OUTPUT_CIDS: ${{ steps.vbuild.outputs.parent-output-cids }}
         SCAN_IMAGE: ${{ inputs.image }}
         SCAN_IMAGE_REF: ${{ steps.image.outputs.ref }}
         SCAN_IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
